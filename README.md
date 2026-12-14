@@ -4,9 +4,8 @@ A small Telegram bot for personal and shared checklists: to-do lists, shopping l
 tickable items, shared between people through Telegram invitation links. It is built for two
 people first, with room for more users later.
 
-> **Status: project skeleton.** Configuration, tooling, persistence wiring, the migration
-> environment and documentation are in place. The bot starts and long-polls Telegram, but
-> it has no handlers yet, so it ignores every message. See [Implementation status](#implementation-status).
+> **Status: early development.** The foundation is in place, and `/start` registers users.
+> Lists, items and sharing are not implemented yet. See [Implementation status](#implementation-status).
 
 ## Technology stack
 
@@ -59,9 +58,12 @@ Environment variables override `.env`. Run commands from the project root, becau
 ## Running
 
 ```bash
-uv run alembic upgrade head   # create or upgrade the database (no migrations exist yet)
+uv run alembic upgrade head   # create or upgrade the database; run after every pull
 uv run checklist-bot          # start long polling; stop with Ctrl+C
 ```
+
+The bot does not migrate the database itself. Without `alembic upgrade head`, every update
+fails with `no such table`.
 
 Only one process may poll a given bot token at a time. A second one gets
 `409 Conflict` from Telegram.
@@ -89,10 +91,11 @@ uv run alembic upgrade head      # apply migrations
 | Typed settings (`.env` / environment)                    | Done            |
 | Bot and dispatcher factories, entry point, long polling  | Done            |
 | Async SQLAlchemy engine and session factory              | Done            |
-| Alembic environment (async, SQLite batch mode)           | Done, no revisions yet |
+| Alembic environment (async, SQLite batch mode)           | Done            |
 | Domain enums (`ListType`, `MemberRole`), `DomainError`   | Done            |
-| Domain entities, repositories, services                  | Not started     |
-| Telegram handlers, keyboards, middlewares                | Not started     |
+| Per-update session, service wiring, unit of work         | Done            |
+| Users: registration on first contact, profile refresh, `/start` greeting | Done |
+| Lists and items (create, add, tick, remove, view)        | Not started     |
 | Invitations and deep links                               | Not started     |
 | Docker, CI                                               | Not planned yet |
 

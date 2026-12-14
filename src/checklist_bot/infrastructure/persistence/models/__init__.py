@@ -5,5 +5,6 @@ that is never imported is invisible to ``alembic revision --autogenerate``.
 """
 
 from checklist_bot.infrastructure.persistence.models.base import Base
+from checklist_bot.infrastructure.persistence.models.user import UserModel
 
-__all__ = ["Base"]
+__all__ = ["Base", "UserModel"]

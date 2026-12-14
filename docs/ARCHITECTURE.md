@@ -13,22 +13,30 @@ src/checklist_bot/
 ├── presentation/        Telegram adapter (aiogram)
 │   └── telegram/
 │       ├── bot.py           Bot factory
-│       ├── dispatcher.py    Dispatcher factory; registers routers and middlewares
+│       ├── dispatcher.py    Dispatcher factory; registers middlewares and routers
 │       ├── handlers/        routers: parse input → call service → render
-│       ├── keyboards/       inline keyboard builders, CallbackData factories
-│       └── middlewares/     per-update wiring (DB session → repositories → services)
+│       │   └── start.py         /start greeting
+│       ├── keyboards/       inline keyboard builders, CallbackData factories (none yet)
+│       └── middlewares/
+│           ├── database.py      session per update; builds services
+│           └── user.py          registers the sender; provides current_user
 ├── application/         use cases
-│   ├── interfaces/          Protocols the use cases depend on (e.g. repositories)
-│   └── services/            use-case services
+│   ├── interfaces/
+│   │   ├── clock.py         Clock type + utc_now
+│   │   ├── repositories.py  repository Protocols (UserRepository)
+│   │   └── unit_of_work.py  UnitOfWork Protocol (commit)
+│   └── services/
+│       └── user_service.py  UserService.ensure_registered
 ├── domain/              business concepts and rules, framework-free
-│   ├── entities/            User, Checklist, ListMember, ListItem, Invitation (planned)
+│   ├── entities/            User (implemented); Checklist, ListMember, ListItem, Invitation (planned)
 │   ├── enums/               ListType, MemberRole
 │   └── exceptions/          DomainError hierarchy
 └── infrastructure/      technical implementations
     └── persistence/
         ├── database.py      async engine and session factory
-        ├── models/          SQLAlchemy ORM models (Base so far)
-        ├── repositories/    implementations of application.interfaces
+        ├── unit_of_work.py  SqlAlchemyUnitOfWork
+        ├── models/          Base, UtcDateTime type, UserModel
+        ├── repositories/    SqlAlchemyUserRepository
         └── migrations/      Alembic environment and revisions
 ```
 
@@ -79,8 +87,23 @@ a service or the domain.
 
 ## 4. How a Telegram update travels through the application
 
-Example: a member taps an item button to mark it completed. This is the intended flow; it
-is not implemented yet.
+Every update passes through the same chain, registered in `create_dispatcher()`:
+
+```text
+aiogram built-ins: ErrorsMiddleware → UserContextMiddleware (event_from_user, event_chat)
+                   → FSMContextMiddleware (per user+chat lock from SimpleEventIsolation)
+ours, every update: → DatabaseMiddleware (session; user_service, ...)
+messages and button taps only:
+                   → UserMiddleware (private chats: ensure_registered → current_user)
+                   → routers → handler(message, current_user, user_service, ...)
+```
+
+`/start` (implemented) is the simplest case: `UserMiddleware` has already registered or
+refreshed and committed the user, so the handler only renders the greeting. If sending the
+greeting fails, the registration stays saved.
+
+Example of a richer flow: a member taps an item button to mark it completed. This is the
+intended flow; it is not implemented yet.
 
 ```mermaid
 sequenceDiagram
@@ -102,17 +125,22 @@ sequenceDiagram
     S->>S: check that the actor is a member (else raise DomainError)
     S->>D: item.complete(by=actor, at=now)
     S->>R: save item
+    S->>S: uow.commit()
     S-->>H: updated list view data
     H->>TG: edit_message_reply_markup (refreshed keyboard)
     H->>TG: answer_callback_query
-    MW->>MW: commit on success / roll back on exception
+    MW->>MW: close session (discards anything uncommitted)
 ```
 
 Notes:
 
-- **Session and transaction:** one `AsyncSession` per update, opened by a middleware from
-  the `session_factory` workflow data. It commits after the handler returns and rolls back
-  on exceptions. Services never commit. See §6 for the alternative.
+- **Session and transaction:** one `AsyncSession` per update, opened by
+  `DatabaseMiddleware` and closed when the update is done. Each service method that changes
+  data commits through `UnitOfWork.commit()` once its changes are complete, **before** the
+  handler talks to Telegram. A failed reply therefore never undoes saved data, and the SQLite
+  write lock is never held during network I/O. Handlers and repositories never commit;
+  repositories `flush()` so constraint errors surface at the call site. If a service raises
+  before committing, its changes are discarded when the session closes.
 - **Errors:** handlers, or one error middleware, catch `DomainError` and show a short
   message (for example as callback-query alert text). Other exceptions are logged and
   produce a generic "something went wrong".
@@ -121,15 +149,21 @@ Notes:
 
 ## 5. Dependency injection
 
-The project uses no DI framework. It relies on two mechanisms:
+The project uses no DI framework. Dependencies are passed in three ways:
 
-1. **aiogram workflow data:** keyword arguments given to `Dispatcher(...)` (today:
-   `session_factory`) are injected by parameter name into middlewares and handlers.
-2. **Middleware data:** a middleware puts per-update objects (session, services) into
-   `data`, and aiogram passes them to handlers by parameter name.
+1. **Constructors:** `main.py` builds the engine and session factory and hands the factory
+   to `create_dispatcher()`, which passes it to `DatabaseMiddleware`. Services receive
+   repository protocols, a `UnitOfWork` and a `Clock` through their constructors, so unit
+   tests use simple in-memory fakes and a fixed clock.
+2. **Middleware data:** `DatabaseMiddleware` puts the per-update services into `data`
+   (`user_service`), and `UserMiddleware` adds `current_user`. aiogram passes each value to a
+   handler whose signature names it.
+3. **Workflow data** (keyword arguments to `Dispatcher(...)`) is available for process-wide
+   values but is not used at present.
 
-Services receive repository protocols through their constructors, so unit tests pass in
-simple in-memory fakes.
+When a new service is added, `DatabaseMiddleware` constructs it next to `UserService`. If
+that list grows long, move the construction into a small `build_services(session)` function;
+there is no need for a container.
 
 ## 6. Design decisions
 
@@ -137,7 +171,12 @@ simple in-memory fakes.
 |----------|-----------|
 | Domain entities are plain dataclasses, separate from ORM models; repositories map between them. | Keeps the domain free of SQLAlchemy, as required. The cost is some mapping code, acceptable for five entities. SQLAlchemy imperative mapping of dataclasses would avoid the duplication but has subtler behaviour. |
 | Repository protocols are added with their entities, not ahead of them. | No speculative interfaces. |
-| Session per update in a middleware, with commit there. | Simple, and one update is one unit of work. Alternative: a small UnitOfWork protocol in `application/interfaces` if services need explicit transaction control (for example to notify members only after a commit). Revisit when the first multi-step use case lands. |
+| Session per update in `DatabaseMiddleware`; services commit through a `UnitOfWork` protocol. **Implemented.** | Saved data must not depend on whether a Telegram reply succeeds, and the SQLite write lock must not be held during network calls. Both happened when the middleware wrapped the whole handler in one transaction (found in code review; `test_registration_survives_a_failed_reply` guards it). Committing in the service also gives a natural point to notify other members afterwards. |
+| `SimpleEventIsolation` on the dispatcher. | Updates from one user in one chat are processed one at a time, so a double `/start` cannot insert the user twice and a double tap cannot race. The lock lives in process memory, which is correct for a single polling process. |
+| Users are registered in a middleware, not in the `/start` handler, from private-chat messages and button taps only. | Every handler gets `current_user`, and stored names stay current for "completed by" without each handler doing it. Cost: one indexed `SELECT` per message or tap; a write only when the profile changed. Other update types are excluded because they can name people who never started the bot (e.g. a connected business account's customers). |
+| Registration is not safe against two bot processes inserting the same new user at once. | Long polling allows one process per token, and `SimpleEventIsolation` serialises one user's updates within it. Revisit (upsert, or retry on `IntegrityError`) if the bot ever runs as several webhook replicas. |
+| Handler modules expose `create_router()`, not a module-level `router`. | An aiogram router can be attached to only one parent, so a module-level router breaks a second `create_dispatcher()` call (tests do this). |
+| `UtcDateTime` column type for every timestamp. | SQLite drops UTC offsets. See DATABASE.md §1. |
 | `DatabaseSettings` is split from `Settings`. | Alembic needs the database URL but not the bot token. |
 | HTML parse mode by default. | Predictable escaping rules. Every piece of user text must be escaped. |
 | Enum values equal member names (`"TODO"`, `"OWNER"`). | The stored value is unambiguous whether SQLAlchemy persists enum names or values. |
@@ -155,9 +194,7 @@ simple in-memory fakes.
   `.gitkeep`). It is not a Python package.
 - **`domain/enums/` and `domain/exceptions/`** keep their contents in `__init__.py`. They
   are small; split them into modules when they grow.
-- **`domain/entities/`, `application/interfaces/`, `application/services/`,
-  `presentation/telegram/{handlers,keyboards,middlewares}/`,
-  `infrastructure/persistence/repositories/`** contain only a package docstring stating
-  what belongs there. No placeholder classes.
+- Packages without features yet (`presentation/telegram/keyboards/`) contain only a package
+  docstring stating what belongs there. No placeholder classes.
 - **`docs/SKILLS.md`** was added, as requested.
 - **`.claude/skills/`** is not created yet; see SKILLS.md.
