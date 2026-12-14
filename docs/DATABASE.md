@@ -4,7 +4,7 @@
 |-------|--------|
 | `users` | **Implemented**: entity `domain/entities/user.py`, model `models/user.py`, migration `create users table` |
 | `lists`, `list_members`, `list_items` | **Implemented**: entities `checklist.py`, `list_member.py`, `list_item.py`; models `models/checklist.py`; repositories `repositories/checklist_repository.py`; migration `create lists, members and items` |
-| `invitations` | Proposed |
+| `invitations` | **Implemented**: entity `invitation.py`, model `models/invitation.py`, repository `repositories/invitation_repository.py`, migration `create invitations` |
 
 Infrastructure: the async engine (`infrastructure/persistence/database.py`), the declarative
 `Base` with a naming convention (`models/base.py`), the `UtcDateTime` column type
@@ -79,7 +79,10 @@ service method looks up the actor's row here before reading or changing a list.
   `UNIQUE (list_id) WHERE role = 'OWNER'` (declared with both `sqlite_where` and
   `postgresql_where`).
 - Index `ix_list_members_user_id` for "lists I belong to".
-- Only OWNER rows exist until sharing lands; EDITOR rows will come from invitations.
+- EDITOR rows are added by accepting an invitation and deleted by leaving or removal.
+- `members()` returns the owner first, then the rest in joining order.
+- At most 10 members per list (`MAX_MEMBERS_PER_LIST`, checked when joining), which keeps
+  the members screen's keyboard small.
 
 ### ListItem (`list_items`)
 
@@ -114,27 +117,41 @@ One entry in a list. **Implemented.**
 ### Invitation (`invitations`)
 
 A single-use, expiring link that adds the person who accepts it as an EDITOR.
+**Implemented.**
 
 | Column | Type | Constraints |
 |--------|------|-------------|
-| `id` | UUID | PK |
-| `list_id` | UUID | NOT NULL, FK → `lists.id` ON DELETE CASCADE |
-| `token` | VARCHAR(64) | NOT NULL, UNIQUE |
+| `id` | UUID | PK (`pk_invitations`) |
+| `list_id` | UUID | NOT NULL, FK → `lists.id` ON DELETE CASCADE. Index `ix_invitations_list_id`, so deleting a list does not scan every invitation. |
+| `token_hash` | VARCHAR(64) | NOT NULL, UNIQUE (`uq_invitations_token_hash`). Hex SHA-256 of the token. |
 | `created_by` | UUID | NOT NULL, FK → `users.id` ON DELETE CASCADE |
-| `expires_at` | DATETIME (UTC) | NOT NULL |
-| `accepted_at` | DATETIME (UTC) | NULL |
 | `created_at` | DATETIME (UTC) | NOT NULL |
+| `expires_at` | DATETIME (UTC) | NOT NULL; `created_at` + 24 hours (`INVITATION_LIFETIME`) |
+| `accepted_at` | DATETIME (UTC) | NULL until accepted |
+| `accepted_by` | UUID | NULL, FK → `users.id` ON DELETE SET NULL. Who joined with it. |
 
 - **Token:** `secrets.token_urlsafe(32)` gives 43 URL-safe characters, which fits Telegram's
-  64-character deep-link limit (TELEGRAM_INTEGRATION.md §5). Optional hardening: store
-  `sha256(token)` instead of the token, so a leaked database cannot be used to join lists.
-- **Valid invitation:** `accepted_at IS NULL AND expires_at > now()`.
+  64-character deep-link limit (TELEGRAM_INTEGRATION.md §5). Only `sha256(token)` is
+  stored, so a leaked database cannot be used to join lists; lookups hash the presented
+  token. The token is never logged.
+- **Acceptance consistency** (CHECK `ck_invitations_acceptance_consistent`):
+  `accepted_by IS NULL OR accepted_at IS NOT NULL`. `accepted_by` alone may become NULL
+  later, if that user is deleted.
+- **Valid invitation:** `accepted_at IS NULL AND expires_at > now`, checked in the domain
+  (`Invitation.ensure_usable`).
 - **Accepting** happens in one transaction: a conditional
-  `UPDATE ... SET accepted_at = :now WHERE id = :id AND accepted_at IS NULL`, which must
-  affect exactly one row so two simultaneous acceptances cannot both succeed, followed by
-  an `INSERT` into `list_members`.
-- *Proposed additions:* `accepted_by` (FK → `users.id`, NULL), to record who joined;
-  `revoked_at`, so the owner can cancel an unused link.
+  `UPDATE ... SET accepted_at, accepted_by WHERE id = :id AND accepted_at IS NULL`, which
+  must affect exactly one row so two simultaneous acceptances cannot both succeed
+  (`mark_accepted`), followed by an `INSERT` into `list_members`. The member cap is
+  counted under the list's lock (§5), so two people using two different links cannot both
+  take the last place.
+- A member opening the link again does not consume it. Creating a link, and opening one,
+  already check the member cap and the invitee's list cap, so no one taps Join only to be
+  refused.
+- Used and expired invitations are kept; nothing purges them yet. They are small, and the
+  index keeps list deletion fast.
+- *Proposed addition:* `revoked_at`, so the owner can cancel an unused link. Until then an
+  unused link stays valid for its 24 hours.
 
 ## 3. Relationships
 
@@ -157,7 +174,7 @@ erDiagram
 
 | When this is deleted | Effect |
 |----------------------|--------|
-| List | Its members and items are deleted (CASCADE), and later its invitations. `ChecklistService.delete_list` issues one `DELETE` and lets the database cascade, which is why the foreign-key pragma matters (§5). |
+| List | Its members, items and invitations are deleted (CASCADE). `ChecklistService.delete_list` issues one `DELETE` and lets the database cascade, which is why the foreign-key pragma matters (§5). |
 | User (no such feature planned) | Blocked while they own lists (RESTRICT). Their memberships and invitations are deleted. Items they completed keep `completed_by = NULL`. |
 | Item | Nothing else is affected. Deletion is permanent. |
 
@@ -173,6 +190,14 @@ erDiagram
   hook.
 - **Concurrency:** SQLite allows one writer at a time, which is plenty for a few users.
   `PRAGMA journal_mode=WAL` is an easy improvement if read/write contention ever shows up.
+  One writer at a time does not stop two members' requests from both **reading** before
+  either writes, so a check against what was read (a cap, the next position, whether an
+  item is already ticked) can pass twice. Such a service first calls
+  `ChecklistRepository.lock(list_id)`, a no-op `UPDATE` of the list's row that takes the
+  write lock, and only then reads. The other request waits for the commit and then reads
+  the new state (`tests/integration/test_concurrency.py`). Python's `sqlite3` starts a
+  transaction only at the first write, so the reads before the lock hold no lock and
+  cannot deadlock with it.
 - **Location:** the default `DATABASE_URL` puts `checklist_bot.db` in the current working
   directory. `*.db` files are git-ignored.
 
@@ -182,6 +207,8 @@ erDiagram
 2. `Uuid` and `DateTime(timezone=True)` map to native types. The UTC `TypeDecorator` keeps
    working.
 3. Batch mode is harmless on PostgreSQL. The foreign-key pragma hook only runs for SQLite.
+   `ChecklistRepository.lock` becomes `SELECT ... FROM lists WHERE id = :id FOR UPDATE`,
+   which locks one list instead of the whole database.
 4. Copy existing data with a one-off script; Alembic migrations recreate the schema.
 
 ## 7. Migration workflow

@@ -10,7 +10,7 @@ from typing import Protocol
 from uuid import UUID
 
 from checklist_bot.application.read_models import ChecklistSummary
-from checklist_bot.domain.entities import Checklist, ListItem, ListMember, User
+from checklist_bot.domain.entities import Checklist, Invitation, ListItem, ListMember, User
 
 
 class UserRepository(Protocol):
@@ -32,9 +32,28 @@ class ChecklistRepository(Protocol):
 
     async def get(self, list_id: UUID) -> Checklist | None: ...
 
+    async def lock(self, list_id: UUID) -> None:
+        """Hold back other writers to this list until the transaction ends.
+
+        Call it before reading what a change depends on (a count checked against a cap, the
+        next position, an item's state) when another member may change the same list at the
+        same moment. Afterwards, commit or raise: the lock is held until then.
+        """
+        ...
+
+    async def update(self, checklist: Checklist) -> None:
+        """Persist the list's name and ``updated_at``."""
+        ...
+
     async def get_member(self, list_id: UUID, user_id: UUID) -> ListMember | None: ...
 
-    async def members(self, list_id: UUID) -> list[ListMember]: ...
+    async def members(self, list_id: UUID) -> list[ListMember]:
+        """The list's members: the owner first, then in joining order."""
+        ...
+
+    async def add_member(self, member: ListMember) -> None: ...
+
+    async def remove_member(self, list_id: UUID, user_id: UUID) -> None: ...
 
     async def summaries_for_user(self, user_id: UUID) -> list[ChecklistSummary]:
         """Lists the user belongs to, most recently changed first."""
@@ -52,7 +71,9 @@ class ChecklistRepository(Protocol):
 class ItemRepository(Protocol):
     async def add_many(self, items: Sequence[ListItem]) -> None: ...
 
-    async def get(self, item_id: UUID) -> ListItem | None: ...
+    async def get(self, item_id: UUID) -> ListItem | None:
+        """The item as stored now, never a copy read earlier in the transaction."""
+        ...
 
     async def for_list(self, list_id: UUID) -> list[ListItem]:
         """All items of a list, ordered by position."""
@@ -72,4 +93,18 @@ class ItemRepository(Protocol):
 
     async def delete_completed(self, list_id: UUID) -> int:
         """Delete the list's completed items and return how many were deleted."""
+        ...
+
+
+class InvitationRepository(Protocol):
+    async def add(self, invitation: Invitation) -> None: ...
+
+    async def get_by_token_hash(self, token_hash: str) -> Invitation | None: ...
+
+    async def mark_accepted(self, invitation: Invitation) -> bool:
+        """Save the acceptance unless the invitation was already accepted.
+
+        Returns False if someone else accepted it first, so one link admits one person even
+        when two people tap Join at the same moment.
+        """
         ...

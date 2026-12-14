@@ -10,6 +10,14 @@ from checklist_bot.infrastructure.persistence.models.checklist import (
     ListItemModel,
     ListMemberModel,
 )
+from checklist_bot.infrastructure.persistence.models.invitation import InvitationModel
 from checklist_bot.infrastructure.persistence.models.user import UserModel
 
-__all__ = ["Base", "ChecklistModel", "ListItemModel", "ListMemberModel", "UserModel"]
+__all__ = [
+    "Base",
+    "ChecklistModel",
+    "InvitationModel",
+    "ListItemModel",
+    "ListMemberModel",
+    "UserModel",
+]

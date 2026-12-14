@@ -8,10 +8,14 @@ from aiogram.types import TelegramObject
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from checklist_bot.application.services.checklist_service import ChecklistService
+from checklist_bot.application.services.membership_service import MembershipService
 from checklist_bot.application.services.user_service import UserService
 from checklist_bot.infrastructure.persistence.repositories.checklist_repository import (
     SqlAlchemyChecklistRepository,
     SqlAlchemyItemRepository,
+)
+from checklist_bot.infrastructure.persistence.repositories.invitation_repository import (
+    SqlAlchemyInvitationRepository,
 )
 from checklist_bot.infrastructure.persistence.repositories.user_repository import (
     SqlAlchemyUserRepository,
@@ -40,10 +44,11 @@ class DatabaseMiddleware(BaseMiddleware):
             uow = SqlAlchemyUnitOfWork(session)
             users = SqlAlchemyUserRepository(session)
             data["user_service"] = UserService(users, uow)
+            checklists = SqlAlchemyChecklistRepository(session)
             data["checklist_service"] = ChecklistService(
-                SqlAlchemyChecklistRepository(session),
-                SqlAlchemyItemRepository(session),
-                users,
-                uow,
+                checklists, SqlAlchemyItemRepository(session), users, uow
+            )
+            data["membership_service"] = MembershipService(
+                checklists, SqlAlchemyInvitationRepository(session), users, uow
             )
             return await handler(event, data)

@@ -49,13 +49,30 @@ class TooManyListsError(DomainError):
     default_message = "You have too many lists."
 
 
+class TooManyMembersError(DomainError):
+    default_message = "This list has too many members."
+
+
+class InvalidInvitationError(DomainError):
+    """Unknown, expired or used invitation. The token itself is never part of the message."""
+
+    default_message = "This invitation link is not valid. Ask for a new one."
+
+
+class MemberNotFoundError(DomainError):
+    default_message = "They are no longer a member of this list."
+
+
 __all__ = [
     "DomainError",
+    "InvalidInvitationError",
     "InvalidItemTitleError",
     "InvalidListNameError",
     "ItemNotFoundError",
     "ListFullError",
     "ListNotFoundError",
+    "MemberNotFoundError",
     "PermissionDeniedError",
     "TooManyListsError",
+    "TooManyMembersError",
 ]

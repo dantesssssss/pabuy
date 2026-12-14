@@ -59,6 +59,14 @@ class DeleteList(CallbackData, prefix="ld"):
     confirmed: bool
 
 
+class RenameList(CallbackData, prefix="lr"):
+    list_id: UUID
+
+
+class ShowMembers(CallbackData, prefix="lm"):
+    list_id: UUID
+
+
 def overview_keyboard(summaries: list[ChecklistSummary]) -> InlineKeyboardMarkup:
     builder = InlineKeyboardBuilder()
     for summary in summaries:
@@ -122,8 +130,9 @@ def checklist_keyboard(
             rows.append(1)
 
     builder.button(text="✏️ Edit", callback_data=OpenList(list_id=list_id, editing=True))
+    builder.button(text="👥 Members", callback_data=ShowMembers(list_id=list_id))
     builder.button(text="⬅️ Lists", callback_data=ShowLists())
-    rows.append(2)
+    rows.append(3)
 
     builder.adjust(*rows)
     return builder.as_markup()
@@ -144,14 +153,16 @@ def _editing_keyboard(view: ChecklistView) -> InlineKeyboardMarkup:
     for item in [*view.active_items, *view.recently_done(MAX_DONE_SHOWN)]:
         builder.button(text=f"❌ {item.title}", callback_data=RemoveItem(item_id=item.id))
         rows.append(1)
+    builder.button(text="🏷 Rename", callback_data=RenameList(list_id=list_id))
     # Only owners may delete; the service enforces this, the button just isn't offered.
     is_owner = view.role is MemberRole.OWNER
     if is_owner:
         builder.button(
             text="🗑 Delete list", callback_data=DeleteList(list_id=list_id, confirmed=False)
         )
-    builder.button(text="✔️ Done", callback_data=OpenList(list_id=list_id))
     rows.append(2 if is_owner else 1)
+    builder.button(text="✔️ Done", callback_data=OpenList(list_id=list_id))
+    rows.append(1)
     builder.adjust(*rows)
     return builder.as_markup()
 

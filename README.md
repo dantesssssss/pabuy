@@ -4,8 +4,9 @@ A small Telegram bot for personal and shared checklists: to-do lists, shopping l
 tickable items, shared between people through Telegram invitation links. It is built for two
 people first, with room for more users later.
 
-> **Status: early development.** Personal lists work: create to-do and shopping lists, add
-> items, tick them off, remove them and delete lists. Sharing is not implemented yet. See
+> **Status: early development.** Lists work and can be shared: create to-do and shopping
+> lists, add and tick off items, and invite someone with a one-time link. Members do not yet
+> see each other's ticks live; they see them when they reopen the list. See
 > [Implementation status](#implementation-status).
 
 ## Technology stack
@@ -77,7 +78,13 @@ In a private chat with the bot:
 - `/lists`: your lists, with done/total counts. Tap one to open it.
 - With a list open, send a message to add items, one per line. Tap an item to tick it
   off; **👁 Show done** reveals ticked items, which you can untick or clear.
-- **✏️ Edit** removes items one tap at a time, and lets the owner delete the list.
+- **✏️ Edit** removes items one tap at a time, renames the list, and lets the owner delete
+  it.
+- **👥 Members** shows who is in a list. The owner taps **🔗 Invite someone** and forwards
+  the link the bot sends: it works once and expires in 24 hours. Whoever opens it is asked
+  to join, and becomes an editor. The owner can remove members; editors can leave.
+
+Both people must have started the bot. Opening the invitation link takes care of that.
 
 The open list is remembered in memory, so after a restart open it again with `/lists`.
 
@@ -109,7 +116,8 @@ uv run alembic upgrade head      # apply migrations
 | Per-update session, service wiring, unit of work         | Done            |
 | Users: registration on first contact, profile refresh, `/start` greeting | Done |
 | Lists and items (create, add, tick, remove, view, delete) | Done           |
-| Invitations and deep links                               | Not started     |
+| Sharing: invitations, joining, members, leaving, renaming | Done           |
+| Live updates of other members' open lists                | Not started     |
 | Docker, CI                                               | Not planned yet |
 
 ## Documentation

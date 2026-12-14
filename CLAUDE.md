@@ -34,7 +34,7 @@ Standing instructions for Claude Code in this repository.
 - Handlers let `DomainError` propagate: the `errors` router shows its message to the user.
   Write `DomainError` messages for users, never with internal details.
 - Router order in `create_dispatcher()` matters: `items` takes any plain text and stays
-  last; the planned `invitations` router goes before `start`.
+  last; `invitations` goes before `start`, which would also match `/start <token>`.
 - Avoid unnecessary abstractions: no interface without a second implementation or a test
   that needs it, no base classes for one subclass, no empty placeholder modules.
 

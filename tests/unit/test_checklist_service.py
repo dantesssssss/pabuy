@@ -179,16 +179,19 @@ async def test_completion_is_recorded_and_bumps_the_list(h: Harness) -> None:
     assert h.checklists.lists[list_id].updated_at == h.now
 
 
-async def test_repeating_a_completion_writes_nothing(h: Harness) -> None:
-    anna = h.user(1, "Anna")
+async def test_a_second_tick_keeps_the_first_ones_credit(h: Harness) -> None:
+    anna, boris = h.user(1, "Anna"), h.user(2, "Boris")
     list_id = await h.new_list(anna, "Milk")
+    await h.checklists.add_member(ListMember.editor(list_id=list_id, user_id=boris.id, now=START))
     [milk] = await h.items.for_list(list_id)
     await h.service.set_item_completed(actor=anna, item_id=milk.id, completed=True)
-    commits = h.uow.commits
+    h.now = START + timedelta(minutes=1)
 
-    await h.service.set_item_completed(actor=anna, item_id=milk.id, completed=True)
+    await h.service.set_item_completed(actor=boris, item_id=milk.id, completed=True)
 
-    assert h.uow.commits == commits
+    [milk] = await h.items.for_list(list_id)
+    assert (milk.completed_by, milk.completed_at, milk.updated_at) == (anna.id, START, START)
+    assert h.checklists.lists[list_id].updated_at == START
 
 
 async def test_items_of_other_peoples_lists_cannot_be_touched(h: Harness) -> None:
@@ -220,9 +223,7 @@ async def test_remove_and_clear_completed(h: Harness) -> None:
 async def test_editors_cannot_delete_a_list(h: Harness) -> None:
     anna, boris = h.user(1, "Anna"), h.user(2, "Boris")
     list_id = await h.new_list(anna, "Milk")
-    h.checklists.add_member(
-        ListMember(list_id=list_id, user_id=boris.id, role=MemberRole.EDITOR, joined_at=START)
-    )
+    await h.checklists.add_member(ListMember.editor(list_id=list_id, user_id=boris.id, now=START))
 
     with pytest.raises(PermissionDeniedError):
         await h.service.delete_list(actor=boris, list_id=list_id)
@@ -235,6 +236,44 @@ async def test_owner_deletes_a_list_with_its_items(h: Harness) -> None:
 
     deleted = await h.service.delete_list(actor=anna, list_id=list_id)
 
-    assert deleted.id == list_id
+    assert deleted.checklist.id == list_id
     assert await h.service.lists_for(anna) == []
     assert await h.items.for_list(list_id) == []
+
+
+async def test_deleting_a_shared_list_reports_the_other_members(h: Harness) -> None:
+    anna, boris = h.user(1, "Anna"), h.user(2, "Boris")
+    list_id = await h.new_list(anna)
+    await h.checklists.add_member(ListMember.editor(list_id=list_id, user_id=boris.id, now=START))
+
+    deleted = await h.service.delete_list(actor=anna, list_id=list_id)
+
+    assert [user.id for user in deleted.notify] == [boris.id]
+    assert await h.service.lists_for(boris) == []
+
+
+async def test_editors_work_with_items_and_rename(h: Harness) -> None:
+    """The permission matrix: everything but managing the list is open to editors."""
+    anna, boris = h.user(1, "Anna"), h.user(2, "Boris")
+    list_id = await h.new_list(anna, "Milk")
+    await h.checklists.add_member(ListMember.editor(list_id=list_id, user_id=boris.id, now=START))
+    [milk] = await h.items.for_list(list_id)
+
+    await h.service.add_items(actor=boris, list_id=list_id, titles=["Bread"])
+    await h.service.set_item_completed(actor=boris, item_id=milk.id, completed=True)
+    await h.service.rename_list(actor=boris, list_id=list_id, name="  Weekly   shop ")
+
+    view = await h.service.view(actor=anna, list_id=list_id)
+    assert view.checklist.name == "Weekly shop"
+    assert [(i.title, i.completed_by) for i in view.items] == [("Milk", boris.id), ("Bread", None)]
+    assert view.is_shared
+
+
+async def test_renaming_to_the_same_name_writes_nothing(h: Harness) -> None:
+    anna = h.user(1, "Anna")
+    list_id = await h.new_list(anna)
+    commits = h.uow.commits
+
+    await h.service.rename_list(actor=anna, list_id=list_id, name="Groceries ")
+
+    assert h.uow.commits == commits

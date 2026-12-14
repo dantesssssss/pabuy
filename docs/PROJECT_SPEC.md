@@ -44,8 +44,8 @@ Roles are per list: the same person can own one list and edit another.
 | Delete the list                             | ✅    | ❌     |
 
 Creating invitations and removing members count as managing membership, so they are
-owner-only, as the requirements state. Until sharing lands every member is an owner; the
-owner-only check on deleting a list is already enforced (`ListMember.ensure_can_delete_list`).
+owner-only, as the requirements state. **Implemented** as the `ensure_can_*` methods of
+`ListMember`, which the services call on every action.
 
 ## 3. Functional requirements
 
@@ -54,8 +54,8 @@ owner-only check on deleting a list is already enforced (`ListMember.ensure_can_
 FR-1 to FR-8 are **implemented**.
 
 - **FR-1** A user can create a list of type `TODO` or `SHOPPING`, with a name (1 to 100
-  characters after collapsing whitespace). A user can be a member of at most 30 lists; the
-  invitation flow must check this too when sharing lands.
+  characters after collapsing whitespace). A user can be a member of at most 30 lists, which
+  joining a list checks too.
 - **FR-2** A user can see all lists they are a member of, labelled by type, most recently
   changed first, with done/total counts.
 - **FR-3** A user can add an item to a list by sending its title. One message may carry
@@ -75,15 +75,21 @@ FR-1 to FR-8 are **implemented**.
 
 ### 3.2 Shared lists
 
+FR-9 to FR-13 and FR-15 are **implemented**; FR-14 is in part (see there).
+
 - **FR-9** The owner can create an invitation for a list, delivered as a Telegram deep link.
 - **FR-10** Opening the link and pressing **Start** shows the invitee the list name and lets
   them accept. Accepting makes them an `EDITOR`.
-- **FR-11** An invitation expires after a fixed time and can be used once.
+- **FR-11** An invitation expires after 24 hours and can be used once. A list has at most
+  10 members.
 - **FR-12** All members see the same items and completion state.
 - **FR-13** A completed item shows who completed it.
 - **FR-14** Changes made by one member become visible to the others: their displayed list is
-  refreshed or they are notified. The mechanism is open (see TELEGRAM_INTEGRATION.md §7).
-- **FR-15** The owner can remove a member; an editor can leave.
+  refreshed or they are notified. *Partly implemented:* membership changes (joined, left,
+  removed, list deleted) send a notice to the people affected. Item changes show up when a
+  member next opens the list; refreshing open lists is the next stage
+  (TELEGRAM_INTEGRATION.md §7).
+- **FR-15** The owner can remove a member; an editor can leave. Both ask for confirmation.
 
 ### 3.3 Telegram interface
 
@@ -93,7 +99,7 @@ FR-1 to FR-8 are **implemented**.
 - **FR-18** After an action the bot edits the existing list message instead of sending a
   new one wherever possible. **Implemented.** The exception is adding items: the list is
   sent again as a new message, so it appears below the items the user just typed.
-- **FR-19** Invitations use `t.me/<bot>?start=<token>` deep links.
+- **FR-19** Invitations use `t.me/<bot>?start=<token>` deep links. **Implemented.**
 
 ## 4. Use cases
 
@@ -105,11 +111,11 @@ FR-1 to FR-8 are **implemented**.
 | UC-4  | Tick or untick an item | Member | Taps an item button. The bot updates completion and edits the message. **Implemented.** |
 | UC-5  | Remove an item | Member | Taps **✏️ Edit**, then the item. The bot deletes it and refreshes the list. **Implemented.** |
 | UC-6  | View completed items | Member | Taps **👁 Show done**; completed items appear and can be unticked or cleared. **Implemented.** |
-| UC-7  | Share a list | Owner | Asks for an invite. The bot replies with a deep link to forward to the other person. |
-| UC-8  | Accept an invitation | Invitee | Opens the link, presses Start, sees the list name and accepts. The bot adds them as an editor. |
+| UC-7  | Share a list | Owner | **👥 Members** → **🔗 Invite someone**. The bot replies with a deep link to forward to the other person. **Implemented.** |
+| UC-8  | Accept an invitation | Invitee | Opens the link, presses Start, sees the list name and taps **✅ Join**. The bot adds them as an editor and tells the other members. **Implemented.** |
 | UC-9  | See others' changes | Member | Another member ticks an item, and this member's view updates or they get a notice. |
 | UC-10 | Delete a list | Owner | **✏️ Edit** → **🗑 Delete list**, then confirms. The bot deletes the list for everyone. **Implemented.** |
-| UC-11 | Manage members | Owner | Sees the members and removes one. |
+| UC-11 | Manage members | Owner | **👥 Members**, then **❌ Remove** and confirm. The removed member is told. Editors see **🚪 Leave list** instead. **Implemented.** |
 
 ### Telegram constraint that shapes UC-7, UC-8 and UC-9
 
@@ -130,7 +136,8 @@ A bot cannot start a private conversation. It can only message users who have pr
 - **Responsiveness:** callback queries are answered promptly, well within Telegram's
   timeout, so the button spinner does not hang.
 - **Consistency:** concurrent ticks by two members must not leave an item in a state neither
-  of them chose (see TELEGRAM_INTEGRATION.md §4).
+  of them chose (see TELEGRAM_INTEGRATION.md §4), and members acting at the same moment
+  cannot push a list past its caps (DATABASE.md §5).
 - **Privacy:** the bot stores only the data it needs: Telegram ID, first name and
   username, plus list content.
 - **Security:** invitation tokens are unguessable, expiring and single-use. Every action
@@ -154,16 +161,19 @@ Candidates, not commitments:
 
 ## 7. Open questions
 
-1. Invitation lifetime (proposed: 24 hours) and whether one invitation may admit more than
-   one person (proposed: single use).
-2. How changes propagate to other members: edit their open list message, send a
+1. How item changes propagate to other members: edit their open list message, send a
    notification, or both. Should notifications be optional per user?
 
 ### Resolved
 
 - *Display name for users without a username* (2026-12-14): the Telegram first name is
   stored and refreshed on every update. It is shown when there is no username.
-- *Can editors rename a list?* (2026-12-14): yes. Renaming will be built with sharing, when
-  editors first exist.
+- *Can editors rename a list?* (2026-12-14): yes. Implemented with sharing.
 - *Does removing an item delete it or archive it?* (2026-12-14): it deletes it permanently.
   Completed items already serve as the "done" history until they are cleared.
+- *Invitation lifetime and use* (2026-12-14): 24 hours, single use, as proposed. Opening a
+  link asks before joining, so a link preview cannot use it up; declining leaves it usable.
+  Only the SHA-256 of the token is stored.
+- *Who is told about membership changes* (2026-12-14): the other members when someone joins
+  or leaves, the removed member when removed, and all other members when a list is deleted.
+  Notices are best effort: a member who blocked the bot is skipped.

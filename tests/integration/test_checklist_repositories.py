@@ -2,7 +2,7 @@ from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
 import pytest
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -160,3 +160,24 @@ async def test_database_rejects_inconsistent_completion(session_factory: Session
         )
         with pytest.raises(IntegrityError, match="completion_consistent"):
             await session.flush()
+
+
+async def test_an_item_is_read_as_stored_now(session_factory: SessionFactory) -> None:
+    """Services re-read an item under the list's lock; a copy the session cached earlier in
+    the request would hide another member's change."""
+    async with session_factory() as session, session.begin():
+        checklist = await add_list(session, await add_user(session, 1))
+        [milk] = await add_items(session, checklist, "Milk")
+
+    async with session_factory() as mine:
+        cached = await mine.get(ListItemModel, milk.id)  # held, so the session keeps it
+        async with session_factory() as theirs, theirs.begin():
+            await theirs.execute(
+                update(ListItemModel).where(ListItemModel.id == milk.id).values(title="Oat milk")
+            )
+
+        item = await SqlAlchemyItemRepository(mine).get(milk.id)
+
+    assert cached is not None
+    assert item is not None
+    assert item.title == "Oat milk"

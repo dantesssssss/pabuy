@@ -5,8 +5,16 @@ from aiogram.fsm.storage.memory import SimpleEventIsolation
 from aiogram.types import BotCommand, BotCommandScopeAllPrivateChats
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from checklist_bot.presentation.telegram.handlers import errors, items, lists, start
+from checklist_bot.presentation.telegram.handlers import (
+    errors,
+    invitations,
+    items,
+    lists,
+    members,
+    start,
+)
 from checklist_bot.presentation.telegram.middlewares.database import DatabaseMiddleware
+from checklist_bot.presentation.telegram.middlewares.pending_input import abandon_pending_input
 from checklist_bot.presentation.telegram.middlewares.user import UserMiddleware
 
 BOT_COMMANDS = [
@@ -32,13 +40,17 @@ def create_dispatcher(*, session_factory: async_sessionmaker[AsyncSession]) -> D
     dispatcher.update.outer_middleware(DatabaseMiddleware(session_factory))
     dispatcher.message.outer_middleware(user_middleware)
     dispatcher.callback_query.outer_middleware(user_middleware)
+    dispatcher.callback_query.middleware(abandon_pending_input)
 
     # Routers are built per dispatcher: an aiogram router can only be attached once.
-    # Order matters: the first matching handler wins, and `items` takes any plain text.
+    # Order matters: the first matching handler wins. `invitations` handles "/start <token>",
+    # which `start` would also match, and `items` takes any plain text.
     dispatcher.include_routers(
         errors.create_router(),
+        invitations.create_router(),
         start.create_router(),
         lists.create_router(),
+        members.create_router(),
         items.create_router(),
     )
     dispatcher.startup.register(set_bot_commands)
