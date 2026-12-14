@@ -1,12 +1,18 @@
 """Factory for the aiogram ``Dispatcher``, where routers and middlewares are registered."""
 
-from aiogram import Dispatcher
+from aiogram import Bot, Dispatcher
 from aiogram.fsm.storage.memory import SimpleEventIsolation
+from aiogram.types import BotCommand, BotCommandScopeAllPrivateChats
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from checklist_bot.presentation.telegram.handlers import start
+from checklist_bot.presentation.telegram.handlers import errors, items, lists, start
 from checklist_bot.presentation.telegram.middlewares.database import DatabaseMiddleware
 from checklist_bot.presentation.telegram.middlewares.user import UserMiddleware
+
+BOT_COMMANDS = [
+    BotCommand(command="lists", description="Your lists"),
+    BotCommand(command="newlist", description="Create a list"),
+]
 
 
 def create_dispatcher(*, session_factory: async_sessionmaker[AsyncSession]) -> Dispatcher:
@@ -28,5 +34,17 @@ def create_dispatcher(*, session_factory: async_sessionmaker[AsyncSession]) -> D
     dispatcher.callback_query.outer_middleware(user_middleware)
 
     # Routers are built per dispatcher: an aiogram router can only be attached once.
-    dispatcher.include_routers(start.create_router())
+    # Order matters: the first matching handler wins, and `items` takes any plain text.
+    dispatcher.include_routers(
+        errors.create_router(),
+        start.create_router(),
+        lists.create_router(),
+        items.create_router(),
+    )
+    dispatcher.startup.register(set_bot_commands)
     return dispatcher
+
+
+async def set_bot_commands(bot: Bot) -> None:
+    """Fill the command menu Telegram shows next to the message field."""
+    await bot.set_my_commands(BOT_COMMANDS, scope=BotCommandScopeAllPrivateChats())

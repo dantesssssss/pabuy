@@ -1,0 +1,183 @@
+"""Drive the production dispatcher as a Telegram user, with the Bot API replaced by a recorder.
+
+Each ``BotHarness`` is one user talking to one dispatcher; its FSM state (e.g. the active
+list) lives as long as the harness. Buttons are tapped by their label, so tests read like
+what a person does.
+
+Every flow test also enforces a rule from CLAUDE.md: Telegram is never called while the
+bot holds the SQLite write lock. On each Bot API call the recorder tries to take that lock
+from a second connection, and the harness fails the test if it could not.
+"""
+
+import sqlite3
+from collections.abc import AsyncGenerator
+from datetime import UTC, datetime
+from itertools import count
+from typing import Any, cast
+
+import aiosqlite
+from aiogram import Bot
+from aiogram.client.session.base import BaseSession
+from aiogram.methods import EditMessageText, SendMessage, TelegramMethod
+from aiogram.methods.base import TelegramType
+from aiogram.types import (
+    CallbackQuery,
+    Chat,
+    InlineKeyboardMarkup,
+    Message,
+    Update,
+)
+from aiogram.types import User as TelegramUser
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from checklist_bot.presentation.telegram.dispatcher import create_dispatcher
+
+ANNA = TelegramUser(id=42, is_bot=False, first_name="Anna", username="anna")
+BORIS = TelegramUser(id=43, is_bot=False, first_name="Boris")
+
+type Calls = list[TelegramMethod[Any]]
+
+
+class TelegramUnavailableError(Exception):
+    pass
+
+
+class RecordingSession(BaseSession):
+    """Records Bot API calls instead of sending them. Every call returns None, or raises
+    ``TelegramUnavailableError`` when created with ``fail=True``.
+
+    Method signatures (including the ``timeout`` parameters) are fixed by aiogram's BaseSession.
+    """
+
+    def __init__(self, *, fail: bool = False, database: str | None = None) -> None:
+        super().__init__()
+        self.fail = fail
+        self.requests: Calls = []
+        self._database = database
+        self.calls_while_write_locked: list[str] = []
+
+    async def make_request(
+        self,
+        bot: Bot,
+        method: TelegramMethod[TelegramType],
+        timeout: int | None = None,  # noqa: ASYNC109
+    ) -> TelegramType:
+        self.requests.append(method)
+        if self._database is not None and await _is_write_locked(self._database):
+            self.calls_while_write_locked.append(type(method).__name__)
+        if self.fail:
+            raise TelegramUnavailableError
+        return cast(TelegramType, None)
+
+    async def stream_content(
+        self,
+        url: str,
+        headers: dict[str, Any] | None = None,
+        timeout: int = 30,  # noqa: ASYNC109
+        chunk_size: int = 65536,
+        raise_for_status: bool = True,
+    ) -> AsyncGenerator[bytes, None]:
+        raise NotImplementedError
+        yield b""  # makes this an async generator, like the base method
+
+    async def close(self) -> None:
+        pass
+
+
+class BotHarness:
+    def __init__(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        user: TelegramUser = ANNA,
+        *,
+        telegram_fails: bool = False,
+    ) -> None:
+        self.user = user
+        self.chat = Chat(id=user.id, type="private")
+        database = session_factory.kw["bind"].url.database
+        self.telegram = RecordingSession(fail=telegram_fails, database=database)
+        self.bot = Bot("123456:TEST", session=self.telegram)
+        self.dispatcher = create_dispatcher(session_factory=session_factory)
+        self._ids = count(1)
+
+    async def send(
+        self, text: str, *, chat: Chat | None = None, kind: str = "message", **extra: Any
+    ) -> Calls:
+        """Send a message as the user. Returns the Bot API calls the bot made in response.
+
+        ``kind`` is the Update field carrying it (e.g. ``"business_message"``); ``extra`` goes
+        to the Message.
+        """
+        message = self._message(text, chat=chat or self.chat, from_user=self.user, **extra)
+        update = Update.model_validate({"update_id": next(self._ids), kind: message})
+        return await self._feed(update)
+
+    async def tap(self, label: str) -> Calls:
+        """Tap the button with this label in the bot's most recent keyboard."""
+        return await self.tap_data(self.button_data(label))
+
+    async def tap_data(self, data: str) -> Calls:
+        """Send a callback query with arbitrary data, as a (possibly modified) client can."""
+        callback = CallbackQuery(
+            id=str(next(self._ids)),
+            from_user=self.user,
+            chat_instance="test",
+            message=self._message("(bot message)", chat=self.chat),
+            data=data,
+        )
+        return await self._feed(Update(update_id=next(self._ids), callback_query=callback))
+
+    def latest_text(self) -> str:
+        return self._latest_render().text or ""
+
+    def labels(self) -> list[str]:
+        return [button.text for row in self._latest_markup().inline_keyboard for button in row]
+
+    def button_data(self, label: str) -> str:
+        for row in self._latest_markup().inline_keyboard:
+            for button in row:
+                if button.text == label and button.callback_data is not None:
+                    return button.callback_data
+        msg = f"No button {label!r}; the latest keyboard has {self.labels()}"
+        raise AssertionError(msg)
+
+    async def _feed(self, update: Update) -> Calls:
+        already = len(self.telegram.requests)
+        await self.dispatcher.feed_update(self.bot, update)
+        if self.telegram.calls_while_write_locked:
+            msg = (
+                "Telegram was called inside an open write transaction: "
+                f"{self.telegram.calls_while_write_locked}"
+            )
+            raise AssertionError(msg)
+        return self.telegram.requests[already:]
+
+    def _message(self, text: str, *, chat: Chat, **extra: Any) -> Message:
+        return Message(
+            message_id=next(self._ids), date=datetime.now(UTC), chat=chat, text=text, **extra
+        )
+
+    def _latest_render(self) -> SendMessage | EditMessageText:
+        for call in reversed(self.telegram.requests):
+            if isinstance(call, SendMessage | EditMessageText):
+                return call
+        msg = "The bot has not sent or edited any message"
+        raise AssertionError(msg)
+
+    def _latest_markup(self) -> InlineKeyboardMarkup:
+        markup = self._latest_render().reply_markup
+        if not isinstance(markup, InlineKeyboardMarkup):
+            msg = f"The latest message has no inline keyboard: {self.latest_text()!r}"
+            raise AssertionError(msg)
+        return markup
+
+
+async def _is_write_locked(database: str) -> bool:
+    """Whether another connection holds the write lock, tested without waiting for it."""
+    async with aiosqlite.connect(database, timeout=0, isolation_level=None) as connection:
+        try:
+            await connection.execute("BEGIN IMMEDIATE")
+        except sqlite3.OperationalError:
+            return True
+        await connection.execute("ROLLBACK")
+        return False

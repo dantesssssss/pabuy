@@ -15,28 +15,37 @@ src/checklist_bot/
 │       ├── bot.py           Bot factory
 │       ├── dispatcher.py    Dispatcher factory; registers middlewares and routers
 │       ├── handlers/        routers: parse input → call service → render
-│       │   └── start.py         /start greeting
-│       ├── keyboards/       inline keyboard builders, CallbackData factories (none yet)
-│       └── middlewares/
-│           ├── database.py      session per update; builds services
-│           └── user.py          registers the sender; provides current_user
+│       │   ├── errors.py        DomainError → alert or reply; anything else → logged
+│       │   ├── start.py         /start greeting
+│       │   ├── lists.py         /lists, /newlist, open, clear done, delete
+│       │   └── items.py         add (plain text), tick/untick, remove
+│       ├── keyboards/
+│       │   └── checklists.py    CallbackData factories and list keyboards
+│       ├── middlewares/
+│       │   ├── database.py      session per update; builds services
+│       │   └── user.py          registers the sender; provides current_user
+│       ├── texts.py         message text, with user input escaped
+│       ├── messaging.py     edit_or_send: edit the tapped message, or send a new one
+│       └── active_list.py   the list plain text adds to (FSM data)
 ├── application/         use cases
 │   ├── interfaces/
 │   │   ├── clock.py         Clock type + utc_now
-│   │   ├── repositories.py  repository Protocols (UserRepository)
+│   │   ├── repositories.py  repository Protocols (User, Checklist, Item)
 │   │   └── unit_of_work.py  UnitOfWork Protocol (commit)
+│   ├── read_models.py   ChecklistSummary, ChecklistView: what screens are rendered from
 │   └── services/
-│       └── user_service.py  UserService.ensure_registered
+│       ├── user_service.py       UserService.ensure_registered
+│       └── checklist_service.py  ChecklistService: lists and items
 ├── domain/              business concepts and rules, framework-free
-│   ├── entities/            User (implemented); Checklist, ListMember, ListItem, Invitation (planned)
+│   ├── entities/            User, Checklist, ListMember, ListItem; Invitation (planned)
 │   ├── enums/               ListType, MemberRole
 │   └── exceptions/          DomainError hierarchy
 └── infrastructure/      technical implementations
     └── persistence/
         ├── database.py      async engine and session factory
         ├── unit_of_work.py  SqlAlchemyUnitOfWork
-        ├── models/          Base, UtcDateTime type, UserModel
-        ├── repositories/    SqlAlchemyUserRepository
+        ├── models/          Base, UtcDateTime type, UserModel, ChecklistModel, ListMemberModel, ListItemModel
+        ├── repositories/    SqlAlchemyUserRepository, SqlAlchemyChecklistRepository, SqlAlchemyItemRepository
         └── migrations/      Alembic environment and revisions
 ```
 
@@ -76,8 +85,8 @@ that in one place keeps handlers free of SQLAlchemy.
 
 | Kind of logic | Location | Example |
 |---------------|----------|---------|
-| Invariants of a single entity | Domain entity method | `ListItem.complete(by, at)` sets `completed_by` and `completed_at` together |
-| Rules spanning entities or needing data | Application service | "only an OWNER may create an invitation"; "an expired invitation cannot be accepted" |
+| Invariants of a single entity | Domain entity method | `ListItem.set_completed(completed, by=, at=)` sets or clears `completed_by` and `completed_at` together |
+| Rules spanning entities or needing data | Application service | "the actor must be a member of the item's list"; "a list holds at most 50 open items" |
 | Persistence and queries | Infrastructure repository | load a list with its items; save a new member |
 | Telegram parsing, rendering, keyboards | Presentation | build the checklist keyboard; escape item titles for HTML |
 | Wiring | `main.py`, middlewares | create engine, open session, build services |
@@ -92,45 +101,51 @@ Every update passes through the same chain, registered in `create_dispatcher()`:
 ```text
 aiogram built-ins: ErrorsMiddleware → UserContextMiddleware (event_from_user, event_chat)
                    → FSMContextMiddleware (per user+chat lock from SimpleEventIsolation)
-ours, every update: → DatabaseMiddleware (session; user_service, ...)
+ours, every update: → DatabaseMiddleware (session; user_service, checklist_service)
 messages and button taps only:
                    → UserMiddleware (private chats: ensure_registered → current_user)
-                   → routers → handler(message, current_user, user_service, ...)
+                   → routers → handler(message, state, current_user, checklist_service, ...)
 ```
 
 `/start` (implemented) is the simplest case: `UserMiddleware` has already registered or
 refreshed and committed the user, so the handler only renders the greeting. If sending the
 greeting fails, the registration stays saved.
 
-Example of a richer flow: a member taps an item button to mark it completed. This is the
-intended flow; it is not implemented yet.
+A richer flow: a member taps an item button to tick it off (`handlers/items.py`,
+`set_item_done`).
 
 ```mermaid
 sequenceDiagram
     autonumber
     participant TG as Telegram
     participant DP as aiogram Dispatcher
-    participant MW as Middleware
+    participant MW as Middlewares
     participant H as Handler (items router)
-    participant S as ItemService
+    participant S as ChecklistService
     participant D as Domain (ListItem)
     participant R as Repositories (SQLAlchemy)
 
-    TG->>DP: getUpdates returns callback_query (data "item:<id>:done")
-    DP->>MW: outer middleware
-    MW->>MW: open AsyncSession; build repositories and ItemService
-    MW->>H: call handler(callback, callback_data, item_service)
-    H->>S: set_completed(actor_telegram_id, item_id, completed=True)
-    S->>R: load item, list membership, actor
-    S->>S: check that the actor is a member (else raise DomainError)
-    S->>D: item.complete(by=actor, at=now)
-    S->>R: save item
+    TG->>DP: getUpdates returns callback_query (data "id:<item hex>:1:0")
+    DP->>MW: DatabaseMiddleware, UserMiddleware
+    MW->>MW: open AsyncSession; build ChecklistService; resolve current_user
+    MW->>H: handler(callback, callback_data, state, current_user, checklist_service)
+    H->>S: set_item_completed(actor, item_id, completed=True)
+    S->>R: load item; load the actor's membership of its list
+    S->>S: no item or no membership → raise ItemNotFoundError
+    S->>D: item.set_completed(True, by=actor.id, at=now)
+    Note over S,R: only if that changed the item
+    S->>R: save item; bump the list's updated_at
     S->>S: uow.commit()
-    S-->>H: updated list view data
-    H->>TG: edit_message_reply_markup (refreshed keyboard)
+    S-->>H: list_id
+    H->>S: view(actor, list_id)
+    S-->>H: ChecklistView (list, role, items, members)
+    H->>TG: edit_message_text (header and keyboard)
     H->>TG: answer_callback_query
-    MW->>MW: close session (discards anything uncommitted)
+    MW->>MW: close session
 ```
+
+A `DomainError` raised at any step reaches the error handler in `handlers/errors.py`, which
+answers the callback with an alert. Nothing was committed, so nothing needs undoing.
 
 Notes:
 
@@ -140,10 +155,14 @@ Notes:
   handler talks to Telegram. A failed reply therefore never undoes saved data, and the SQLite
   write lock is never held during network I/O. Handlers and repositories never commit;
   repositories `flush()` so constraint errors surface at the call site. If a service raises
-  before committing, its changes are discarded when the session closes.
-- **Errors:** handlers, or one error middleware, catch `DomainError` and show a short
-  message (for example as callback-query alert text). Other exceptions are logged and
-  produce a generic "something went wrong".
+  before committing, its changes are discarded when the session closes. A write statement
+  takes SQLite's write lock even when it matches no rows, so a service that issued one
+  commits even if nothing changed (`clear_completed`, found in code review). The test
+  harness enforces this rule: every flow test fails if Telegram is called while the
+  database is write-locked.
+- **Errors:** handlers do not catch exceptions. The `errors` router shows a `DomainError`'s
+  message as a callback alert or a reply; other exceptions are logged and produce a generic
+  "Something went wrong" (TELEGRAM_INTEGRATION.md §2).
 - **Refreshing other members' views** happens after the commit; see
   [TELEGRAM_INTEGRATION.md](TELEGRAM_INTEGRATION.md) §7.
 
@@ -156,8 +175,8 @@ The project uses no DI framework. Dependencies are passed in three ways:
    repository protocols, a `UnitOfWork` and a `Clock` through their constructors, so unit
    tests use simple in-memory fakes and a fixed clock.
 2. **Middleware data:** `DatabaseMiddleware` puts the per-update services into `data`
-   (`user_service`), and `UserMiddleware` adds `current_user`. aiogram passes each value to a
-   handler whose signature names it.
+   (`user_service`, `checklist_service`), and `UserMiddleware` adds `current_user`. aiogram
+   passes each value to a handler whose signature names it.
 3. **Workflow data** (keyword arguments to `Dispatcher(...)`) is available for process-wide
    values but is not used at present.
 
@@ -176,6 +195,10 @@ there is no need for a container.
 | Users are registered in a middleware, not in the `/start` handler, from private-chat messages and button taps only. | Every handler gets `current_user`, and stored names stay current for "completed by" without each handler doing it. Cost: one indexed `SELECT` per message or tap; a write only when the profile changed. Other update types are excluded because they can name people who never started the bot (e.g. a connected business account's customers). |
 | Registration is not safe against two bot processes inserting the same new user at once. | Long polling allows one process per token, and `SimpleEventIsolation` serialises one user's updates within it. Revisit (upsert, or retry on `IntegrityError`) if the bot ever runs as several webhook replicas. |
 | Handler modules expose `create_router()`, not a module-level `router`. | An aiogram router can be attached to only one parent, so a module-level router breaks a second `create_dispatcher()` call (tests do this). |
+| One `ChecklistService` for lists and items, not an `ItemService` beside it. | Every item operation starts with the same membership check on the item's list, and adding items needs the list's cap. Split it if it grows past what one screen can read. |
+| Read models (`ChecklistView`, `ChecklistSummary`) in `application/read_models.py`. | Screens need a list with its items, the actor's role and member names. One object, built by the service, keeps handlers from making several calls, and the overview's counts come from one aggregate query instead of loading every item. |
+| The active list (the one plain text adds to) lives in aiogram FSM memory. | It is a UI convenience, not data: losing it on restart costs one tap. Every action still checks membership in the database. See TELEGRAM_INTEGRATION.md §2. |
+| Item buttons carry only the item ID; services return the `list_id` to re-render. | Two UUIDs do not fit in 64 bytes of callback data, and deriving the list from the item means a forged list ID cannot be paired with a real item. |
 | `UtcDateTime` column type for every timestamp. | SQLite drops UTC offsets. See DATABASE.md §1. |
 | `DatabaseSettings` is split from `Settings`. | Alembic needs the database URL but not the bot token. |
 | HTML parse mode by default. | Predictable escaping rules. Every piece of user text must be escaped. |
@@ -190,11 +213,9 @@ there is no need for a container.
 - **`config/settings.py`** defines `DatabaseSettings` and `Settings`; see §6.
 - **`infrastructure/persistence/models/base.py`** holds the declarative `Base` with a
   constraint naming convention, so Alembic has metadata from day one.
-- **`migrations/`** holds `env.py`, `script.py.mako` and `versions/` (empty, kept by
-  `.gitkeep`). It is not a Python package.
+- **`migrations/`** holds `env.py`, `script.py.mako` and `versions/` (the revisions). It is
+  not a Python package.
 - **`domain/enums/` and `domain/exceptions/`** keep their contents in `__init__.py`. They
   are small; split them into modules when they grow.
-- Packages without features yet (`presentation/telegram/keyboards/`) contain only a package
-  docstring stating what belongs there. No placeholder classes.
 - **`docs/SKILLS.md`** was added, as requested.
 - **`.claude/skills/`** is not created yet; see SKILLS.md.

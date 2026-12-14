@@ -1,13 +1,61 @@
-"""Domain exceptions."""
+"""Domain exceptions.
+
+Messages are written for the end user: the presentation layer shows ``str(error)`` as-is.
+"""
 
 
 class DomainError(Exception):
     """Base class for business rule violations.
 
-    Specific errors (e.g. a missing list, an expired invitation, a forbidden action) subclass it.
-    The presentation layer catches ``DomainError`` and turns it into a user-facing message;
+    The presentation layer catches ``DomainError`` and shows its message to the user;
     anything else is an unexpected failure and is logged.
     """
 
+    default_message = "That is not possible."
 
-__all__ = ["DomainError"]
+    def __init__(self, message: str | None = None) -> None:
+        super().__init__(message or self.default_message)
+
+
+class InvalidListNameError(DomainError):
+    default_message = "That list name is not valid."
+
+
+class InvalidItemTitleError(DomainError):
+    default_message = "That item is not valid."
+
+
+class ListNotFoundError(DomainError):
+    """Raised both for missing lists and for lists the user is not a member of."""
+
+    default_message = "This list no longer exists, or you are not a member of it."
+
+
+class ItemNotFoundError(DomainError):
+    """Raised both for missing items and for items in lists the user is not a member of."""
+
+    default_message = "This item no longer exists."
+
+
+class PermissionDeniedError(DomainError):
+    default_message = "You are not allowed to do that."
+
+
+class ListFullError(DomainError):
+    default_message = "This list is full."
+
+
+class TooManyListsError(DomainError):
+    default_message = "You have too many lists."
+
+
+__all__ = [
+    "DomainError",
+    "InvalidItemTitleError",
+    "InvalidListNameError",
+    "ItemNotFoundError",
+    "ListFullError",
+    "ListNotFoundError",
+    "PermissionDeniedError",
+    "TooManyListsError",
+]

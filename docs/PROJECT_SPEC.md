@@ -37,28 +37,41 @@ Roles are per list: the same person can own one list and edit another.
 |---------------------------------------------|:-----:|:------:|
 | View the list and its items                 | ✅    | ✅     |
 | Add, remove, complete and uncomplete items  | ✅    | ✅     |
-| Rename the list                             | ✅    | open question |
+| Rename the list                             | ✅    | ✅     |
 | Create an invitation link                   | ✅    | ❌     |
 | Remove a member                             | ✅    | ❌     |
 | Leave the list                              | ❌ (must delete instead) | ✅ |
 | Delete the list                             | ✅    | ❌     |
 
 Creating invitations and removing members count as managing membership, so they are
-owner-only, as the requirements state.
+owner-only, as the requirements state. Until sharing lands every member is an owner; the
+owner-only check on deleting a list is already enforced (`ListMember.ensure_can_delete_list`).
 
 ## 3. Functional requirements
 
 ### 3.1 Personal lists
 
-- **FR-1** A user can create a list of type `TODO` or `SHOPPING`, with a name.
-- **FR-2** A user can see all lists they are a member of, grouped or labelled by type.
-- **FR-3** A user can add an item to a list by sending its title.
-- **FR-4** A user can remove an item.
+FR-1 to FR-8 are **implemented**.
+
+- **FR-1** A user can create a list of type `TODO` or `SHOPPING`, with a name (1 to 100
+  characters after collapsing whitespace). A user can be a member of at most 30 lists; the
+  invitation flow must check this too when sharing lands.
+- **FR-2** A user can see all lists they are a member of, labelled by type, most recently
+  changed first, with done/total counts.
+- **FR-3** A user can add an item to a list by sending its title. One message may carry
+  several items, one per line; blank lines are skipped. Titles are 1 to 200 characters. A
+  list holds at most 50 open items; completed items do not count, but unticking one does,
+  so it is refused when the list is full.
+- **FR-4** A user can remove an item. Removal is permanent.
 - **FR-5** A user can mark an item completed, which records who completed it and when.
+  Completing an already completed item changes nothing, so the first completer is kept.
 - **FR-6** A user can undo completion, which clears who completed it and when.
 - **FR-7** A user can view active items and completed items, either separately or with
-  completed items marked.
-- **FR-8** The owner can delete a list, which deletes its items, memberships and invitations.
+  completed items marked. Completed items are hidden by default and shown on request; only
+  the 20 most recently completed get buttons, the rest stay counted until cleared.
+- **FR-7a** A user can clear all completed items of a list at once.
+- **FR-8** The owner can delete a list, after confirming, which deletes its items,
+  memberships and invitations.
 
 ### 3.2 Shared lists
 
@@ -76,25 +89,26 @@ owner-only, as the requirements state.
 
 - **FR-16** The bot works in private chats only.
 - **FR-17** Lists are shown as messages with inline keyboards, one button per item, that
-  toggle completion through callback queries.
+  toggle completion through callback queries. **Implemented.**
 - **FR-18** After an action the bot edits the existing list message instead of sending a
-  new one wherever possible.
+  new one wherever possible. **Implemented.** The exception is adding items: the list is
+  sent again as a new message, so it appears below the items the user just typed.
 - **FR-19** Invitations use `t.me/<bot>?start=<token>` deep links.
 
 ## 4. Use cases
 
 | ID    | Use case | Actor | Outline |
 |-------|----------|-------|---------|
-| UC-1  | Register | Anyone | Sends `/start`. The bot creates the user if they are new and shows the main menu. **Implemented** (greeting only; no menu until lists exist). Any private-chat message or button tap registers the sender, not only `/start`. |
-| UC-2  | Create list | User | Chooses the type and enters a name. The bot creates the list and makes the user its owner. |
-| UC-3  | Add items | Member | Opens a list and sends one or more titles. The bot adds the items and refreshes the list. |
-| UC-4  | Tick or untick an item | Member | Taps an item button. The bot updates completion and edits the message. |
-| UC-5  | Remove an item | Member | Uses a remove action on an item. The bot deletes it and refreshes the list. |
-| UC-6  | View completed items | Member | Switches the view to show completed items. |
+| UC-1  | Register | Anyone | Sends `/start`. The bot creates the user if they are new and shows the main commands. **Implemented.** Any private-chat message or button tap registers the sender, not only `/start`. |
+| UC-2  | Create list | User | `/newlist`, chooses the type and sends a name. The bot creates the list, makes the user its owner and opens it. **Implemented.** |
+| UC-3  | Add items | Member | Opens a list and sends one or more titles, one per line. The bot adds the items and shows the list. **Implemented.** |
+| UC-4  | Tick or untick an item | Member | Taps an item button. The bot updates completion and edits the message. **Implemented.** |
+| UC-5  | Remove an item | Member | Taps **✏️ Edit**, then the item. The bot deletes it and refreshes the list. **Implemented.** |
+| UC-6  | View completed items | Member | Taps **👁 Show done**; completed items appear and can be unticked or cleared. **Implemented.** |
 | UC-7  | Share a list | Owner | Asks for an invite. The bot replies with a deep link to forward to the other person. |
 | UC-8  | Accept an invitation | Invitee | Opens the link, presses Start, sees the list name and accepts. The bot adds them as an editor. |
 | UC-9  | See others' changes | Member | Another member ticks an item, and this member's view updates or they get a notice. |
-| UC-10 | Delete a list | Owner | Confirms deletion. The bot deletes the list for everyone. |
+| UC-10 | Delete a list | Owner | **✏️ Edit** → **🗑 Delete list**, then confirms. The bot deletes the list for everyone. **Implemented.** |
 | UC-11 | Manage members | Owner | Sees the members and removes one. |
 
 ### Telegram constraint that shapes UC-7, UC-8 and UC-9
@@ -129,7 +143,7 @@ Candidates, not commitments:
 
 - `VIEWER` role (read-only members).
 - Quantities, units and categories for shopping items; reordering items.
-- "Clear completed" and list archiving.
+- List archiving.
 - Reminders and due dates for to-do items.
 - Recurring lists (for example a weekly shop).
 - Inline mode for sharing a list into any chat.
@@ -140,14 +154,16 @@ Candidates, not commitments:
 
 ## 7. Open questions
 
-1. Can editors rename a list?
-2. Invitation lifetime (proposed: 24 hours) and whether one invitation may admit more than
+1. Invitation lifetime (proposed: 24 hours) and whether one invitation may admit more than
    one person (proposed: single use).
-3. How changes propagate to other members: edit their open list message, send a
+2. How changes propagate to other members: edit their open list message, send a
    notification, or both. Should notifications be optional per user?
-4. Whether removing an item deletes it permanently or archives it.
 
 ### Resolved
 
 - *Display name for users without a username* (2026-12-14): the Telegram first name is
   stored and refreshed on every update. It is shown when there is no username.
+- *Can editors rename a list?* (2026-12-14): yes. Renaming will be built with sharing, when
+  editors first exist.
+- *Does removing an item delete it or archive it?* (2026-12-14): it deletes it permanently.
+  Completed items already serve as the "done" history until they are cleared.
