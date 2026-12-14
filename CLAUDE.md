@@ -31,6 +31,10 @@ Standing instructions for Claude Code in this repository.
   inside an open write transaction.
 - Handlers needing the acting user take a `current_user: User` parameter (set by
   `UserMiddleware`); never look users up by Telegram ID in a handler.
+- Handlers let `DomainError` propagate: the `errors` router shows its message to the user.
+  Write `DomainError` messages for users, never with internal details.
+- Router order in `create_dispatcher()` matters: `items` takes any plain text and stays
+  last; the planned `invitations` router goes before `start`.
 - Avoid unnecessary abstractions: no interface without a second implementation or a test
   that needs it, no base classes for one subclass, no empty placeholder modules.
 

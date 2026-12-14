@@ -4,8 +4,9 @@ A small Telegram bot for personal and shared checklists: to-do lists, shopping l
 tickable items, shared between people through Telegram invitation links. It is built for two
 people first, with room for more users later.
 
-> **Status: early development.** The foundation is in place, and `/start` registers users.
-> Lists, items and sharing are not implemented yet. See [Implementation status](#implementation-status).
+> **Status: early development.** Personal lists work: create to-do and shopping lists, add
+> items, tick them off, remove them and delete lists. Sharing is not implemented yet. See
+> [Implementation status](#implementation-status).
 
 ## Technology stack
 
@@ -68,6 +69,18 @@ fails with `no such table`.
 Only one process may poll a given bot token at a time. A second one gets
 `409 Conflict` from Telegram.
 
+## Using the bot
+
+In a private chat with the bot:
+
+- `/newlist`: pick **To-do** or **Shopping**, then send the list's name (or `/cancel`).
+- `/lists`: your lists, with done/total counts. Tap one to open it.
+- With a list open, send a message to add items, one per line. Tap an item to tick it
+  off; **👁 Show done** reveals ticked items, which you can untick or clear.
+- **✏️ Edit** removes items one tap at a time, and lets the owner delete the list.
+
+The open list is remembered in memory, so after a restart open it again with `/lists`.
+
 ## Development commands
 
 ```bash
@@ -95,7 +108,7 @@ uv run alembic upgrade head      # apply migrations
 | Domain enums (`ListType`, `MemberRole`), `DomainError`   | Done            |
 | Per-update session, service wiring, unit of work         | Done            |
 | Users: registration on first contact, profile refresh, `/start` greeting | Done |
-| Lists and items (create, add, tick, remove, view)        | Not started     |
+| Lists and items (create, add, tick, remove, view, delete) | Done           |
 | Invitations and deep links                               | Not started     |
 | Docker, CI                                               | Not planned yet |
 

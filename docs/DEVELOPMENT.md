@@ -63,8 +63,9 @@ Rules:
 - **Timestamps:** every datetime column uses `UtcDateTime`; passing a naive datetime raises.
 - **Domain objects:** `@dataclass(slots=True)`, with methods that enforce invariants. No
   framework imports.
-- **Errors:** raise `DomainError` subclasses for rule violations. Do not catch broad
-  exceptions except at the presentation edge, where they are logged.
+- **Errors:** raise `DomainError` subclasses for rule violations, with a message written for
+  the user: `handlers/errors.py` shows it as it is. Handlers do not catch them. Do not catch
+  broad exceptions except at the presentation edge, where they are logged.
 - **Time:** obtain "now" in the service layer (`datetime.now(UTC)`) and pass it to domain
   methods, so tests stay deterministic.
 - **Docs:** update the matching `docs/*.md` in the same change as the behaviour.
@@ -73,18 +74,24 @@ Rules:
 
 ```text
 tests/
+├── fakes.py       in-memory fakes of the repository and UnitOfWork protocols
+├── bot_harness.py drives the real dispatcher as a Telegram user (RecordingSession)
 ├── unit/          fast, no I/O: domain rules, services with fake repositories, config
-└── integration/   real temporary SQLite database, Alembic
+└── integration/   real temporary SQLite database, Alembic, whole bot conversations
 ```
+
+`pythonpath = ["tests"]` in `pyproject.toml` makes the two helper modules importable as
+`from fakes import ...` and `from bot_harness import ...`. Put a helper there only once two
+test modules need it.
 
 | What | How |
 |------|-----|
 | Domain entities | Plain unit tests of invariants (completion, roles, invitation validity). |
-| Application services | Unit tests with small in-memory fakes implementing the repository protocols. No mocks of SQLAlchemy. |
+| Application services | Unit tests with the in-memory fakes in `tests/fakes.py`, which implement the repository protocols (mypy checks they still match). No mocks of SQLAlchemy. Fakes store copies, so a test only passes if the service saves what it changed. |
 | Repositories | Integration tests against a temporary SQLite file. The `session_factory` fixture in `tests/integration/conftest.py` provides a fresh database with the current schema. |
 | Services | Also assert commits: use a fake `UnitOfWork` that counts `commit()` calls, so a missing commit (data silently discarded) or a needless one (a write lock on every update) is caught. |
 | Middlewares | Call the middleware directly with a stub handler (`test_user_middleware.py`). Behaviour that depends on the real dispatcher (middleware order, which update types are covered, commit before reply) is covered by the end-to-end flow tests. |
-| Handlers | Keep them thin enough that service tests cover the logic. Test rendering through pure functions (`welcome_text`). For each user-facing flow, add one end-to-end test that feeds an `Update` into the real `create_dispatcher()` with a `RecordingSession` in place of Telegram (`tests/integration/test_start_flow.py`). Do not spin up a fake Telegram server. |
+| Handlers | Keep them thin enough that service tests cover the logic. Test rendering through pure functions (`welcome_text`). For each user-facing flow, add an end-to-end test with `BotHarness` from `tests/bot_harness.py`: it feeds updates into the real `create_dispatcher()`, records Bot API calls instead of sending them, and taps buttons by label (`await bot.tap("☐ Milk")`), so tests read like what a person does (`tests/integration/test_checklist_flow.py`). One harness is one user with one dispatcher, so FSM state such as the active list carries across its calls. `tap_data()` sends arbitrary callback data, for forged-input tests. On every Bot API call the harness also tries to take the SQLite write lock from a second connection, and fails the test if it is held: a Telegram call inside an open write transaction cannot pass. Do not spin up a fake Telegram server. |
 | Architecture | `tests/unit/test_architecture.py` enforces the layer import rules. |
 | Schema drift | `tests/integration/test_migrations.py` upgrades an empty database to head and runs `alembic check`. |
 
@@ -204,6 +211,30 @@ footer when deploying it needs manual action:
 - a new required environment variable or a renamed one;
 - a migration that cannot be downgraded or that deletes data;
 - a change that invalidates existing callback buttons or invitation links in chats.
+
+### Branches
+
+Changes reach `main` through a branch and a pull request. Name the branch after the change:
+
+```text
+<type>/<short-description>
+```
+
+- **Type:** the Conventional Commit type of the change (see [Types](#types)), e.g. `feat`,
+  `fix`, `docs`.
+- **Description:** what the branch does, in lowercase kebab-case, imperative mood, a few
+  words. No scope.
+- **One logical change per branch**, as for commits. Delete the branch after merging.
+
+| Branch | Commit header |
+|--------|---------------|
+| `feat/add-user-registration-and-start` | `feat(users): add user registration and /start` |
+| `feat/add-lists-and-items` | `feat(lists): add lists and items with inline checklists` |
+| `fix/escape-item-titles` | `fix(items): escape item titles in list messages` |
+| `docs/add-branch-naming` | `docs: add branch naming convention` |
+
+Pull requests are squash-merged, so the pull request title becomes the commit header on
+`main` (GitHub appends ` (#<number>)`). Write the title in the commit format above.
 
 ## 8. Troubleshooting
 

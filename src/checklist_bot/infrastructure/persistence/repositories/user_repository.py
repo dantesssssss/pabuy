@@ -1,5 +1,8 @@
 """SQLAlchemy implementation of ``UserRepository``."""
 
+from collections.abc import Sequence
+from uuid import UUID
+
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -16,6 +19,12 @@ class SqlAlchemyUserRepository:
             select(UserModel).where(UserModel.telegram_id == telegram_id)
         )
         return None if model is None else _to_entity(model)
+
+    async def get_many(self, user_ids: Sequence[UUID]) -> list[User]:
+        if not user_ids:
+            return []
+        models = await self._session.scalars(select(UserModel).where(UserModel.id.in_(user_ids)))
+        return [_to_entity(model) for model in models]
 
     async def add(self, user: User) -> None:
         self._session.add(

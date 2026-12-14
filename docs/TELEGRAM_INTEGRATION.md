@@ -1,9 +1,9 @@
 # Telegram integration
 
 How the bot talks to Telegram, and the constraints the features must respect. Implemented
-today: §1 (long polling), §2 (middlewares, per-user isolation, private-chat routing, the
-`/start` router) and §8 (HTML escaping in the greeting). The rest describes the intended
-design.
+today: §1 (long polling), §2 (routers, middlewares, isolation, conversation state, error
+replies), §3 and §4 (list keyboards and callbacks), §7 "Editing your own view" and §8
+(escaping). §5, §6 and the rest of §7 describe the intended design for sharing.
 
 References: [Bot API](https://core.telegram.org/bots/api),
 [Bot features](https://core.telegram.org/bots/features), [Bots FAQ](https://core.telegram.org/bots/faq),
@@ -43,41 +43,108 @@ dispatcher feeds it through:
 outer middlewares → router filters → inner middlewares → handler
 ```
 
-- **Routers:** one per feature module in `presentation/telegram/handlers/` (`start.py`
-  today; later `lists.py`, `items.py`, `invitations.py`). Each module exposes
-  `create_router()`, which `create_dispatcher()` includes. Order matters: the first
-  matching handler wins.
-- **Filters:** `CommandStart()`, `Command("lists")`, `F.text`, and `SomeCallback.filter()`
-  for buttons.
+- **Routers:** one per feature module in `presentation/telegram/handlers/`. Each module
+  exposes `create_router()`, which `create_dispatcher()` includes in this order (the first
+  matching handler wins):
+
+  | Router | Handles |
+  |--------|---------|
+  | `errors.py` | Exceptions raised by any handler (see "Errors" below). |
+  | `start.py` | `/start`. `invitations.py` will go **before** it (§5). |
+  | `lists.py` | `/lists`, `/newlist`, the list name while creating a list, and the list buttons. |
+  | `items.py` | Item buttons, and **any other plain text**, which adds items. Must stay last. |
+
+- **Filters:** `CommandStart()`, `Command("lists")`, `F.text`, FSM states, and
+  `SomeCallback.filter()` for buttons.
+- **Command menu:** on startup the dispatcher calls `set_my_commands` with `/lists` and
+  `/newlist`, scoped to private chats, so Telegram suggests them next to the message field.
 - **Middlewares** (implemented): `DatabaseMiddleware` opens a session per update and
   provides the services, which commit before the handler replies. `UserMiddleware` runs for
   messages and callback queries only; it registers the sender and provides `current_user`
   (ARCHITECTURE.md §4).
 - **Private chats only:** every router applies `F.chat.type == ChatType.PRIVATE` to its
-  message handlers, and callback routers will filter on `F.message.chat.type`.
+  message handlers and `F.message.chat.type == ChatType.PRIVATE` to its callback handlers.
   `UserMiddleware` only registers senders of private-chat messages and button taps.
   Updates from groups, and business-account messages, fall through unhandled.
 - **Isolation:** the dispatcher uses `SimpleEventIsolation`, so one user's updates in one
   chat are handled one at a time, while different users still run concurrently.
 
+### Conversation state
+
+Two pieces of per-user state live in aiogram's FSM, with the default in-memory storage:
+
+- **Waiting for a list name.** Choosing a type in `/newlist` sets the state
+  `NewListForm.name`; the next plain text becomes the name. An invalid name keeps the
+  state, so the user can simply try again. `/start`, `/lists` and `/newlist` clear it; any
+  other command (such as `/cancel`) clears it with "Cancelled". Opening or changing a list
+  with a button clears it too, so the next text adds items to that list instead of naming a
+  new one.
+- **The active list.** Opening, creating or changing a list remembers its ID
+  (`presentation/telegram/active_list.py`). Plain text outside any state adds items to it;
+  without one, the bot replies with how to open a list. Deleting the list, or losing access
+  to it, forgets it.
+
+Both are forgotten when the bot restarts, which costs the user one tap on `/lists`. The state
+is a convenience only: every action still checks membership in the database. If restarts
+become a nuisance, swap `MemoryStorage` for a persistent one; no handler changes.
+
+### Errors
+
+`handlers/errors.py` registers two error handlers:
+
+- **`DomainError`** (invalid name, list not found, permission denied, list full): its message
+  is written for users, and is shown as a callback alert (`show_alert=True`) or as a reply.
+  Service methods raise before they commit, so nothing is half-saved.
+- **Anything else** is logged with its traceback, and the user gets "Something went wrong.
+  Check /lists to see what was saved before trying again." It does not just say "try
+  again": the change may already be committed (when only the reply failed), and repeating
+  it would add items twice.
+
+Either way a tapped button's spinner stops, because the error reply answers the callback.
+If the error reply itself fails (Telegram is down, or the tap is too old to answer), that
+failure is logged and dropped.
 ## 3. Inline keyboards
 
-Lists are rendered as one message: a header text plus an inline keyboard with one button
-per item.
+Lists are rendered as one message: a short header text plus an inline keyboard with one
+button per item (`presentation/telegram/keyboards/checklists.py`, `texts.py`).
 
 ```text
-🛒 Groceries · 2/5 done
-[ ☐ Milk        ]
-[ ☐ Bread       ]
-[ ☑ Eggs — Anna ]
-[ ➕ Add ] [ 👁 Show done ] [ 🔄 ]
+🛒 Groceries                   ✏️ Edit mode:
+2 of 5 done                    [ ❌ Milk           ]
+Tap an item to tick it off…    [ ❌ Bread          ]
+[ ☐ Milk         ]             [ ❌ Eggs           ]
+[ ☐ Bread        ]             [ 🗑 Delete list    ]   owner only
+[ ☐ Butter       ]             [ ✔️ Done           ]
+[ 👁 Show done (2) ]
+[ ✏️ Edit ] [ ⬅️ Lists ]
+
+With "Show done":
+[ ☐ … open items … ]
+[ ☑ Eggs · @anna  ]   the completer's name only on shared lists
+[ ☑ Jam           ]
+[ 🙈 Hide done ] [ 🧹 Clear done ]
 ```
 
-- Build keyboards with `InlineKeyboardBuilder` in `presentation/telegram/keyboards/`.
-- Message text is limited to 4096 characters. Keep long lists readable by hiding completed
-  items by default and paginating with ◀ ▶ buttons once a list exceeds roughly 20 to 30
-  items. Telegram does not document a hard per-keyboard button limit; very large keyboards
-  are rejected or become unusable.
+- Item titles live in the buttons, not in the message text, so a list never approaches the
+  4096-character message limit.
+- **Keyboard size.** Telegram does not document a per-keyboard button limit, but rejects
+  keyboards of more than about 100 buttons, and the fallback message would fail the same
+  way. Every keyboard therefore has a fixed ceiling:
+
+  | Keyboard | Buttons at most |
+  |----------|-----------------|
+  | Overview | 30 lists (`MAX_LISTS_PER_USER`) + New list |
+  | List | 50 open items (`MAX_ACTIVE_ITEMS`) + 20 completed (`MAX_DONE_SHOWN`, most recent) + 4 controls |
+  | Edit mode | 50 open + 20 completed + Delete list + Done |
+
+  Completed items are hidden by default and are not capped, so only the most recently
+  completed get buttons; the text then says so, and 🧹 Clear done stays reachable.
+  Pagination with ◀ ▶ can replace these caps if they ever bite.
+- **Remove** is a separate edit mode rather than a second button on each row: one button
+  per row keeps titles readable on a phone, and a stray tap in normal mode can only tick.
+- Deleting a list asks for confirmation on a separate screen.
+- The 🔄 refresh button waits for sharing, where another member can change the list
+  (§7).
 - Button labels are plain text (no HTML), so they need no escaping. The message text does;
   see §8.
 
@@ -86,20 +153,34 @@ per item.
 Tapping a callback button sends a `callback_query` carrying the button's `callback_data`.
 
 - **64-byte limit.** Use aiogram `CallbackData` factories with short prefixes. aiogram packs
-  a `UUID` as 32 hex characters, so `ItemAction(item_id=..., done=True)` packs to
-  `it:<32 hex>:1`, which is 37 bytes. **Two UUIDs do not fit** (about 70 bytes), so carry the
-  item ID only and derive the list from the item. `pack()` raises if the data exceeds
-  64 bytes.
+  a `UUID` as 32 hex characters and a `bool` as `0`/`1`. **Two UUIDs do not fit** (about 70
+  bytes), so item buttons carry the item ID only and the service derives the list from the
+  item. `pack()` raises if the data exceeds 64 bytes. The factories in use:
+
+  | Class | Prefix | Fields | Largest packed size |
+  |-------|--------|--------|---------------------|
+  | `ShowLists` | `ls` | none | 2 bytes |
+  | `NewList` | `ln` | `list_type` (empty = ask for a type) | 11 bytes |
+  | `OpenList` | `lo` | `list_id`, `show_done`, `editing` | 39 bytes |
+  | `SetItemDone` | `id` | `item_id`, `done`, `show_done` | 39 bytes |
+  | `RemoveItem` | `ir` | `item_id` | 35 bytes |
+  | `ClearDone` | `lc` | `list_id` | 35 bytes |
+  | `DeleteList` | `ld` | `list_id`, `confirmed` | 37 bytes |
+
+  View options (`show_done`, `editing`) travel in the callback data, so re-rendering after a
+  tap needs no stored state.
 - **Set, don't toggle.** Encode the intended state (`done=1` or `done=0`) as the button was
   rendered, not "toggle". If two members tap at the same moment, or one user double-taps,
   both requests converge on the intended state instead of flipping it twice.
 - **Always answer.** Call `callback.answer()` on every path, including errors. Until then
-  the client shows a progress indicator. Use `callback.answer(text, show_alert=True)` for
-  errors such as "You are no longer a member of this list".
+  the client shows a progress indicator. Handlers answer after rendering; the error
+  handlers answer with an alert (§2 "Errors").
 - **Untrusted input.** Telegram warns that a modified client can send arbitrary
   `callback_data`. The handler passes the IDs to a service, which checks that the user is
   a member of the item's list before changing anything. Never rely on "the button was only
-  shown to members".
+  shown to members". A missing item and someone else's item get the same answer ("This item
+  no longer exists."), so IDs cannot be probed. `test_forged_callback_for_another_users_item_is_refused`
+  replays one user's button data as another user.
 
 ## 5. Deep linking
 
@@ -158,14 +239,16 @@ consuming a single-use invitation.
 
 ### Editing your own view
 
-After each action the handler edits the message the button belongs to, with
-`edit_message_text` (header changed) or `edit_message_reply_markup` (keyboard only), rather
-than sending a new message.
+**Implemented** in `presentation/telegram/messaging.py` (`edit_or_send`). After each button
+tap the handler edits the message the button belongs to with `edit_message_text`, which
+replaces text and keyboard together (the header's progress line changes on most taps).
 
 - Telegram returns `400 Bad Request: message is not modified` when the new content equals
-  the old. Catch `TelegramBadRequest` and ignore that specific case.
-- The message may have been deleted by the user, or may be impossible to edit. Fall back to
-  sending a fresh list message.
+  the old (for example a double tap on the same item). That case is ignored.
+- The message may have been deleted by the user, be too old to edit, or be inaccessible.
+  Any other `TelegramBadRequest` is logged and a fresh message is sent instead.
+- Adding items by text sends a new list message on purpose, so the list sits below what the
+  user typed. The older list message is left as it is.
 
 ### Keeping other members up to date
 
@@ -194,6 +277,12 @@ The bot is created with HTML parse mode (`presentation/telegram/bot.py`). List n
 titles and usernames are user input: always escape them with `aiogram.html.quote()`, or
 build messages with `aiogram.utils.formatting` (`Text`, `Bold`, ...), which produces safe
 entities. Unescaped `<` or `&` in a title would break the message or inject markup.
+
+All message text is built in `presentation/telegram/texts.py`, which escapes every user
+value; `test_user_text_is_escaped_in_messages` checks a list named `<b>Tom & Jerry</b>`.
+Error replies to messages go through `html.quote` as well, so a future error that quotes
+the user's input stays safe. Button labels and callback alerts are plain text and are not
+escaped.
 
 ## 9. Local development notes
 
