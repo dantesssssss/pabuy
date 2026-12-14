@@ -16,36 +16,42 @@ src/checklist_bot/
 │       ├── dispatcher.py    Dispatcher factory; registers middlewares and routers
 │       ├── handlers/        routers: parse input → call service → render
 │       │   ├── errors.py        DomainError → alert or reply; anything else → logged
+│       │   ├── invitations.py   /start <token>, invite, join, decline
 │       │   ├── start.py         /start greeting
-│       │   ├── lists.py         /lists, /newlist, open, clear done, delete
+│       │   ├── lists.py         /lists, /newlist, open, rename, clear done, delete
+│       │   ├── members.py       members screen, remove a member, leave
 │       │   └── items.py         add (plain text), tick/untick, remove
 │       ├── keyboards/
-│       │   └── checklists.py    CallbackData factories and list keyboards
+│       │   ├── checklists.py    CallbackData factories and list keyboards
+│       │   └── members.py       members and invitation keyboards
 │       ├── middlewares/
 │       │   ├── database.py      session per update; builds services
-│       │   └── user.py          registers the sender; provides current_user
+│       │   ├── user.py          registers the sender; provides current_user
+│       │   └── pending_input.py any button abandons a half-finished /newlist or rename
 │       ├── texts.py         message text, with user input escaped
-│       ├── messaging.py     edit_or_send: edit the tapped message, or send a new one
+│       ├── messaging.py     edit_or_send; notify (best-effort notices to other members)
 │       └── active_list.py   the list plain text adds to (FSM data)
 ├── application/         use cases
 │   ├── interfaces/
 │   │   ├── clock.py         Clock type + utc_now
-│   │   ├── repositories.py  repository Protocols (User, Checklist, Item)
+│   │   ├── repositories.py  repository Protocols (User, Checklist, Item, Invitation)
 │   │   └── unit_of_work.py  UnitOfWork Protocol (commit)
-│   ├── read_models.py   ChecklistSummary, ChecklistView: what screens are rendered from
+│   ├── read_models.py   ChecklistView, MembersView, ListChange, ...: what screens show
 │   └── services/
-│       ├── user_service.py       UserService.ensure_registered
-│       └── checklist_service.py  ChecklistService: lists and items
+│       ├── user_service.py        UserService.ensure_registered
+│       ├── checklist_service.py   ChecklistService: lists and items
+│       ├── membership_service.py  MembershipService: invitations, joining, leaving, removing
+│       └── access.py              require_membership and the list cap, shared by both
 ├── domain/              business concepts and rules, framework-free
-│   ├── entities/            User, Checklist, ListMember, ListItem; Invitation (planned)
+│   ├── entities/            User, Checklist, ListMember, ListItem, Invitation
 │   ├── enums/               ListType, MemberRole
 │   └── exceptions/          DomainError hierarchy
 └── infrastructure/      technical implementations
     └── persistence/
         ├── database.py      async engine and session factory
         ├── unit_of_work.py  SqlAlchemyUnitOfWork
-        ├── models/          Base, UtcDateTime type, UserModel, ChecklistModel, ListMemberModel, ListItemModel
-        ├── repositories/    SqlAlchemyUserRepository, SqlAlchemyChecklistRepository, SqlAlchemyItemRepository
+        ├── models/          Base, UtcDateTime type, User, Checklist, ListMember, ListItem and Invitation models
+        ├── repositories/    SqlAlchemy{User,Checklist,Item,Invitation}Repository
         └── migrations/      Alembic environment and revisions
 ```
 
@@ -101,10 +107,12 @@ Every update passes through the same chain, registered in `create_dispatcher()`:
 ```text
 aiogram built-ins: ErrorsMiddleware → UserContextMiddleware (event_from_user, event_chat)
                    → FSMContextMiddleware (per user+chat lock from SimpleEventIsolation)
-ours, every update: → DatabaseMiddleware (session; user_service, checklist_service)
+ours, every update: → DatabaseMiddleware (session; user_service, checklist_service,
+                                          membership_service)
 messages and button taps only:
                    → UserMiddleware (private chats: ensure_registered → current_user)
-                   → routers → handler(message, state, current_user, checklist_service, ...)
+                   → routers; button taps: abandon_pending_input (clears the FSM state)
+                   → handler(message, state, current_user, checklist_service, ...)
 ```
 
 `/start` (implemented) is the simplest case: `UserMiddleware` has already registered or
@@ -157,13 +165,17 @@ Notes:
   repositories `flush()` so constraint errors surface at the call site. If a service raises
   before committing, its changes are discarded when the session closes. A write statement
   takes SQLite's write lock even when it matches no rows, so a service that issued one
-  commits even if nothing changed (`clear_completed`, found in code review). The test
+  commits even if nothing changed (`clear_completed` and `set_item_completed`, found in code
+  review). The test
   harness enforces this rule: every flow test fails if Telegram is called while the
   database is write-locked.
 - **Errors:** handlers do not catch exceptions. The `errors` router shows a `DomainError`'s
   message as a callback alert or a reply; other exceptions are logged and produce a generic
   "Something went wrong" (TELEGRAM_INTEGRATION.md §2).
-- **Refreshing other members' views** happens after the commit; see
+- **Notifying other members** happens after the commit, from the handler, with the users
+  a service returns in a `ListChange` (`messaging.notify`). It is best effort: a failed
+  notice is logged and never fails the acting user's request. Refreshing other members'
+  open lists will work the same way; see
   [TELEGRAM_INTEGRATION.md](TELEGRAM_INTEGRATION.md) §7.
 
 ## 5. Dependency injection
@@ -175,7 +187,8 @@ The project uses no DI framework. Dependencies are passed in three ways:
    repository protocols, a `UnitOfWork` and a `Clock` through their constructors, so unit
    tests use simple in-memory fakes and a fixed clock.
 2. **Middleware data:** `DatabaseMiddleware` puts the per-update services into `data`
-   (`user_service`, `checklist_service`), and `UserMiddleware` adds `current_user`. aiogram
+   (`user_service`, `checklist_service`, `membership_service`), and `UserMiddleware` adds
+   `current_user`. aiogram
    passes each value to a handler whose signature names it.
 3. **Workflow data** (keyword arguments to `Dispatcher(...)`) is available for process-wide
    values but is not used at present.
@@ -195,7 +208,12 @@ there is no need for a container.
 | Users are registered in a middleware, not in the `/start` handler, from private-chat messages and button taps only. | Every handler gets `current_user`, and stored names stay current for "completed by" without each handler doing it. Cost: one indexed `SELECT` per message or tap; a write only when the profile changed. Other update types are excluded because they can name people who never started the bot (e.g. a connected business account's customers). |
 | Registration is not safe against two bot processes inserting the same new user at once. | Long polling allows one process per token, and `SimpleEventIsolation` serialises one user's updates within it. Revisit (upsert, or retry on `IntegrityError`) if the bot ever runs as several webhook replicas. |
 | Handler modules expose `create_router()`, not a module-level `router`. | An aiogram router can be attached to only one parent, so a module-level router breaks a second `create_dispatcher()` call (tests do this). |
-| One `ChecklistService` for lists and items, not an `ItemService` beside it. | Every item operation starts with the same membership check on the item's list, and adding items needs the list's cap. Split it if it grows past what one screen can read. |
+| One `ChecklistService` for lists and items, not an `ItemService` beside it. | Every item operation starts with the same membership check on the item's list, and adding items needs the list's cap. |
+| A separate `MembershipService` for invitations and members; shared checks in `services/access.py`. | Membership has its own repository (invitations) and rules, and `ChecklistService` would otherwise outgrow one screen. The two services share `require_membership` and the per-user list cap as plain functions rather than a base class. |
+| A service that checks what it reads against a cap or a state locks the list first (`ChecklistRepository.lock`), then reads. | Members act at the same moment. Read first, and two requests can both see room for the last item or member, or both find an item unticked and the later one takes the credit (found in code review; `test_concurrency.py`). The lock is part of the repository protocol, not the unit of work, because on PostgreSQL it is a row lock on the list. |
+| Invitation tokens are stored as SHA-256 hashes; the Join button carries the token. | A leaked database cannot be used to join lists. Carrying the token (46 bytes) means accepting re-checks everything from scratch, with no state between the `/start` message and the tap. |
+| `RemoveMember` callbacks name the member by Telegram ID. | Two UUIDs do not fit in 64 bytes. The service resolves the ID and checks membership of that list, so a forged ID can only name a user who is not a member (→ "no longer a member"). |
+| Services return who to notify (`ListChange.notify`); handlers send the notices. | Services stay free of Telegram, notices go out after the commit, and a user who blocked the bot cannot fail someone else's action. |
 | Read models (`ChecklistView`, `ChecklistSummary`) in `application/read_models.py`. | Screens need a list with its items, the actor's role and member names. One object, built by the service, keeps handlers from making several calls, and the overview's counts come from one aggregate query instead of loading every item. |
 | The active list (the one plain text adds to) lives in aiogram FSM memory. | It is a UI convenience, not data: losing it on restart costs one tap. Every action still checks membership in the database. See TELEGRAM_INTEGRATION.md §2. |
 | Item buttons carry only the item ID; services return the `list_id` to re-render. | Two UUIDs do not fit in 64 bytes of callback data, and deriving the list from the item means a forged list ID cannot be paired with a real item. |

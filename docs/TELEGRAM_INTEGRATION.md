@@ -2,8 +2,9 @@
 
 How the bot talks to Telegram, and the constraints the features must respect. Implemented
 today: §1 (long polling), §2 (routers, middlewares, isolation, conversation state, error
-replies), §3 and §4 (list keyboards and callbacks), §7 "Editing your own view" and §8
-(escaping). §5, §6 and the rest of §7 describe the intended design for sharing.
+replies), §3 and §4 (keyboards and callbacks), §5 and §6 (deep links and invitations), §7
+"Editing your own view" and membership notices, and §8 (escaping). The rest of §7, keeping
+other members' open lists current, is the intended design for the next stage.
 
 References: [Bot API](https://core.telegram.org/bots/api),
 [Bot features](https://core.telegram.org/bots/features), [Bots FAQ](https://core.telegram.org/bots/faq),
@@ -50,8 +51,10 @@ outer middlewares → router filters → inner middlewares → handler
   | Router | Handles |
   |--------|---------|
   | `errors.py` | Exceptions raised by any handler (see "Errors" below). |
-  | `start.py` | `/start`. `invitations.py` will go **before** it (§5). |
-  | `lists.py` | `/lists`, `/newlist`, the list name while creating a list, and the list buttons. |
+  | `invitations.py` | `/start <token>` from an invitation link, and the Invite, Join and decline buttons. Must come **before** `start` (§5). |
+  | `start.py` | `/start` without a payload. |
+  | `lists.py` | `/lists`, `/newlist`, the name while creating or renaming a list, and the list buttons. |
+  | `members.py` | The members screen: remove a member, leave a list. |
   | `items.py` | Item buttons, and **any other plain text**, which adds items. Must stay last. |
 
 - **Filters:** `CommandStart()`, `Command("lists")`, `F.text`, FSM states, and
@@ -61,7 +64,8 @@ outer middlewares → router filters → inner middlewares → handler
 - **Middlewares** (implemented): `DatabaseMiddleware` opens a session per update and
   provides the services, which commit before the handler replies. `UserMiddleware` runs for
   messages and callback queries only; it registers the sender and provides `current_user`
-  (ARCHITECTURE.md §4).
+  (ARCHITECTURE.md §4). `abandon_pending_input`, an inner `callback_query` middleware,
+  clears the conversation state before every button's handler (below).
 - **Private chats only:** every router applies `F.chat.type == ChatType.PRIVATE` to its
   message handlers and `F.message.chat.type == ChatType.PRIVATE` to its callback handlers.
   `UserMiddleware` only registers senders of private-chat messages and button taps.
@@ -74,11 +78,14 @@ outer middlewares → router filters → inner middlewares → handler
 Two pieces of per-user state live in aiogram's FSM, with the default in-memory storage:
 
 - **Waiting for a list name.** Choosing a type in `/newlist` sets the state
-  `NewListForm.name`; the next plain text becomes the name. An invalid name keeps the
+  `NewListForm.name`, and **🏷 Rename** sets `RenameForm.name` (with the list's ID in the
+  state data); the next plain text becomes the name. An invalid name keeps the
   state, so the user can simply try again. `/start`, `/lists` and `/newlist` clear it; any
-  other command (such as `/cancel`) clears it with "Cancelled". Opening or changing a list
-  with a button clears it too, so the next text adds items to that list instead of naming a
-  new one.
+  other command (such as `/cancel`) clears it with "Cancelled". Every button clears it too,
+  before its handler runs and whether or not the handler succeeds
+  (`middlewares/pending_input.py`; 🏷 Rename and the type buttons of `/newlist` then set
+  their own), so after tapping an older message the next text adds items instead of naming
+  a list.
 - **The active list.** Opening, creating or changing a list remembers its ID
   (`presentation/telegram/active_list.py`). Plain text outside any state adds items to it;
   without one, the bot replies with how to open a list. Deleting the list, or losing access
@@ -109,14 +116,21 @@ Lists are rendered as one message: a short header text plus an inline keyboard w
 button per item (`presentation/telegram/keyboards/checklists.py`, `texts.py`).
 
 ```text
-🛒 Groceries                   ✏️ Edit mode:
-2 of 5 done                    [ ❌ Milk           ]
-Tap an item to tick it off…    [ ❌ Bread          ]
-[ ☐ Milk         ]             [ ❌ Eggs           ]
-[ ☐ Bread        ]             [ 🗑 Delete list    ]   owner only
-[ ☐ Butter       ]             [ ✔️ Done           ]
+🛒 Groceries                       ✏️ Edit mode:
+2 of 5 done                        [ ❌ Milk                    ]
+Tap an item to tick it off…        [ ❌ Bread                   ]
+[ ☐ Milk         ]                 [ 🏷 Rename ] [ 🗑 Delete list ]   delete: owner only
+[ ☐ Bread        ]                 [ ✔️ Done                    ]
 [ 👁 Show done (2) ]
-[ ✏️ Edit ] [ ⬅️ Lists ]
+[ ✏️ Edit ] [ 👥 Members ] [ ⬅️ Lists ]
+
+Members screen, owner:             Members screen, editor:
+👥 Groceries                       (same text)
+👑 @anna, owner                    [ 🚪 Leave list ]
+• Boris                            [ ⬅️ Back       ]
+[ 🔗 Invite someone ]
+[ ❌ Remove Boris   ]
+[ ⬅️ Back           ]
 
 With "Show done":
 [ ☐ … open items … ]
@@ -134,17 +148,18 @@ With "Show done":
   | Keyboard | Buttons at most |
   |----------|-----------------|
   | Overview | 30 lists (`MAX_LISTS_PER_USER`) + New list |
-  | List | 50 open items (`MAX_ACTIVE_ITEMS`) + 20 completed (`MAX_DONE_SHOWN`, most recent) + 4 controls |
-  | Edit mode | 50 open + 20 completed + Delete list + Done |
+  | List | 50 open items (`MAX_ACTIVE_ITEMS`) + 20 completed (`MAX_DONE_SHOWN`, most recent) + 5 controls |
+  | Edit mode | 50 open + 20 completed + Rename + Delete list + Done |
+  | Members | Invite + 9 editors (`MAX_MEMBERS_PER_LIST` is 10) + Back |
 
   Completed items are hidden by default and are not capped, so only the most recently
   completed get buttons; the text then says so, and 🧹 Clear done stays reachable.
   Pagination with ◀ ▶ can replace these caps if they ever bite.
 - **Remove** is a separate edit mode rather than a second button on each row: one button
   per row keeps titles readable on a phone, and a stray tap in normal mode can only tick.
-- Deleting a list asks for confirmation on a separate screen.
-- The 🔄 refresh button waits for sharing, where another member can change the list
-  (§7).
+- Deleting a list, removing a member and leaving a list ask for confirmation on a separate
+  screen.
+- A 🔄 refresh button may come with live updates (§7).
 - Button labels are plain text (no HTML), so they need no escaping. The message text does;
   see §8.
 
@@ -166,12 +181,27 @@ Tapping a callback button sends a `callback_query` carrying the button's `callba
   | `RemoveItem` | `ir` | `item_id` | 35 bytes |
   | `ClearDone` | `lc` | `list_id` | 35 bytes |
   | `DeleteList` | `ld` | `list_id`, `confirmed` | 37 bytes |
+  | `RenameList` | `lr` | `list_id` | 35 bytes |
+  | `ShowMembers` | `lm` | `list_id` | 35 bytes |
+  | `CreateInvitation` | `mi` | `list_id` | 35 bytes |
+  | `RemoveMember` | `mr` | `list_id`, `telegram_id`, `confirmed` | 54 bytes |
+  | `LeaveList` | `ml` | `list_id`, `confirmed` | 37 bytes |
+  | `AcceptInvitation` | `ia` | `token` | 46 bytes |
+  | `DeclineInvitation` | `ix` | none | 2 bytes |
+
+  `RemoveMember` names the member by Telegram ID (at most 16 digits) because a second UUID
+  would not fit; the service looks the user up and checks they are a member of that list.
+  `AcceptInvitation` carries the invitation token itself, so accepting re-checks the
+  invitation from scratch and needs no stored state. The token is already in the chat as
+  the `/start` message, so this exposes nothing new.
 
   View options (`show_done`, `editing`) travel in the callback data, so re-rendering after a
   tap needs no stored state.
 - **Set, don't toggle.** Encode the intended state (`done=1` or `done=0`) as the button was
   rendered, not "toggle". If two members tap at the same moment, or one user double-taps,
-  both requests converge on the intended state instead of flipping it twice.
+  both requests converge on the intended state instead of flipping it twice. The service
+  reads the item under the list's lock (DATABASE.md §5), so the second tap finds it done,
+  changes nothing, and the first keeps the credit.
 - **Always answer.** Call `callback.answer()` on every path, including errors. Until then
   the client shows a progress indicator. Handlers answer after rendering; the error
   handlers answer with an alert (§2 "Errors").
@@ -193,13 +223,17 @@ Invitations use [deep links](https://core.telegram.org/bots/features#deep-linkin
   **Start** button; pressing it sends `/start <payload>`. A user who already has the chat
   open also sends `/start <payload>` (some clients need one more tap).
 - In aiogram: `CommandStart(deep_link=True)` matches `/start` with a payload, and the
-  handler reads it from `CommandObject.args`. The existing `CommandStart()` handler in
-  `start.py` matches `/start` **with or without** a payload, so the invitation router must
-  be included **before** the start router. `aiogram.utils.deep_linking.create_start_link(bot, token)`
-  builds the URL (it calls `getMe` once to learn the bot's username).
+  handler reads it from `CommandObject.args`. The `CommandStart()` handler in `start.py`
+  matches `/start` **with or without** a payload, so the invitation router is included
+  **before** the start router (`dispatcher.py`). `aiogram.utils.deep_linking.create_start_link(bot, token)`
+  builds the URL (it calls `getMe` once to learn the bot's username, then caches it).
 - The payload is only a lookup key. Never put list IDs or anything meaningful in it.
+  Anything that does not match a stored token hash gets "This invitation link is not
+  valid." A user can type `/start <anything>` by hand, so the payload is untrusted input.
 
 ## 6. Invitation flow
+
+**Implemented** in `handlers/invitations.py` and `MembershipService`.
 
 ```mermaid
 sequenceDiagram
@@ -208,20 +242,22 @@ sequenceDiagram
     participant B as Bot
     actor I as Invitee
 
-    O->>B: "Share" button on a list
-    B->>B: check O is OWNER; create Invitation(token, expires_at)
-    B-->>O: deep link t.me/<bot>?start=<token>
+    O->>B: 👥 Members → 🔗 Invite someone
+    B->>B: check O is OWNER; create Invitation(sha256(token), expires_at = now + 24h)
+    B-->>O: separate message with t.me/<bot>?start=<token>
     O->>I: forwards the link (outside the bot)
     I->>B: opens link, presses Start → "/start <token>"
-    B->>B: upsert User; look up the invitation
-    alt valid, and I is not yet a member
-        B-->>I: "Join list 'Groceries' shared by @owner?" [Accept] [Decline]
-        I->>B: Accept (callback)
-        B->>B: mark accepted (conditional update), insert ListMember(EDITOR)
-        B-->>I: the list, rendered
-        B-->>O: "@invitee joined Groceries" (if O has not blocked the bot)
-    else expired / used / revoked / already a member
-        B-->>I: short explanation, then the main menu
+    B->>B: register I; look up the invitation by the token's hash
+    alt I is already a member
+        B-->>I: "You are already a member", then the list
+    else valid
+        B-->>I: "@owner invites you to the shopping list Groceries." [✅ Join] [No thanks]
+        I->>B: ✅ Join (callback carrying the token)
+        B->>B: check again; caps; mark accepted (conditional update); insert ListMember(EDITOR); commit
+        B-->>I: the list, rendered in place of the invitation
+        B-->>O: "👥 Invitee joined Groceries", to every other member, best effort
+    else unknown / expired / used
+        B-->>I: short explanation ("…has expired. Ask for a new one.")
     end
 ```
 
@@ -232,8 +268,13 @@ people must have started the bot before they collaborate. Messages to other memb
 (join notices, change notifications) must tolerate `TelegramForbiddenError`: log it and
 continue, never fail the acting user's request.
 
-The confirmation step (Accept/Decline) guards against link previews or accidental taps
-consuming a single-use invitation.
+The confirmation step (Join / No thanks) guards against link previews or accidental taps
+consuming a single-use invitation. Declining records nothing, so the link stays usable.
+
+Membership notices go through `messaging.notify`, after the change is committed: the other
+members when someone joins or leaves, the removed member when removed, and all other
+members when the owner deletes a list. Any `TelegramAPIError` (blocked, never started) is
+logged and skipped.
 
 ## 7. Message editing and synchronisation
 

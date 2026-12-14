@@ -42,6 +42,12 @@ async def test_create_a_list_add_items_and_tick_them_off(session_factory: Sessio
     assert "0 of 2 done" in bot.latest_text()
     assert "☐ Milk" in bot.labels()
 
+    # A double tap: the second changes nothing, which must still end the write transaction.
+    tick_milk = bot.button_data("☐ Milk")
+    await bot.tap_data(tick_milk)
+    await bot.tap_data(tick_milk)
+    assert "1 of 2 done" in bot.latest_text()
+
 
 async def test_lists_overview_opens_a_list(session_factory: SessionFactory) -> None:
     bot = BotHarness(session_factory)

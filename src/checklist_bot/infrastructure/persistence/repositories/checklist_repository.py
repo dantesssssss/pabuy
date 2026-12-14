@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from checklist_bot.application.read_models import ChecklistSummary
 from checklist_bot.domain.entities import Checklist, ListItem, ListMember
+from checklist_bot.domain.enums import MemberRole
 from checklist_bot.infrastructure.persistence.models import (
     ChecklistModel,
     ListItemModel,
@@ -33,15 +34,32 @@ class SqlAlchemyChecklistRepository:
             )
         )
         # One flush suffices: SQLAlchemy orders the INSERTs by foreign key.
+        await self.add_member(owner)
+
+    async def update(self, checklist: Checklist) -> None:
+        await self._session.execute(
+            update(ChecklistModel)
+            .where(ChecklistModel.id == checklist.id)
+            .values(name=checklist.name, updated_at=checklist.updated_at)
+        )
+
+    async def add_member(self, member: ListMember) -> None:
         self._session.add(
             ListMemberModel(
-                list_id=owner.list_id,
-                user_id=owner.user_id,
-                role=owner.role,
-                joined_at=owner.joined_at,
+                list_id=member.list_id,
+                user_id=member.user_id,
+                role=member.role,
+                joined_at=member.joined_at,
             )
         )
         await self._session.flush()
+
+    async def remove_member(self, list_id: UUID, user_id: UUID) -> None:
+        await self._session.execute(
+            delete(ListMemberModel).where(
+                ListMemberModel.list_id == list_id, ListMemberModel.user_id == user_id
+            )
+        )
 
     async def get(self, list_id: UUID) -> Checklist | None:
         model = await self._session.get(ChecklistModel, list_id)
@@ -55,7 +73,7 @@ class SqlAlchemyChecklistRepository:
         models = await self._session.scalars(
             select(ListMemberModel)
             .where(ListMemberModel.list_id == list_id)
-            .order_by(ListMemberModel.joined_at)
+            .order_by(ListMemberModel.role != MemberRole.OWNER, ListMemberModel.joined_at)
         )
         return [_member(model) for model in models]
 
@@ -85,6 +103,15 @@ class SqlAlchemyChecklistRepository:
             )
             for model, role, total, done_count in rows
         ]
+
+    async def lock(self, list_id: UUID) -> None:
+        # Any write statement takes SQLite's database-wide write lock, so a no-op update is
+        # enough. On PostgreSQL this would be SELECT ... FOR UPDATE on the list's row.
+        await self._session.execute(
+            update(ChecklistModel)
+            .where(ChecklistModel.id == list_id)
+            .values(name=ChecklistModel.name)
+        )
 
     async def touch(self, list_id: UUID, now: datetime) -> None:
         await self._session.execute(
@@ -118,7 +145,7 @@ class SqlAlchemyItemRepository:
         await self._session.flush()
 
     async def get(self, item_id: UUID) -> ListItem | None:
-        model = await self._session.get(ListItemModel, item_id)
+        model = await self._session.get(ListItemModel, item_id, populate_existing=True)
         return None if model is None else _item(model)
 
     async def for_list(self, list_id: UUID) -> list[ListItem]:

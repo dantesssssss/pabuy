@@ -1,8 +1,8 @@
-"""Lists: overview, creation, opening, clearing completed items and deletion."""
+"""Lists: overview, creation, opening, renaming, clearing completed items and deletion."""
 
 from uuid import UUID
 
-from aiogram import F, Router
+from aiogram import Bot, F, Router
 from aiogram.enums import ChatType
 from aiogram.filters import Command
 from aiogram.fsm.context import FSMContext
@@ -12,6 +12,7 @@ from aiogram.types import CallbackQuery, Message
 from checklist_bot.application.services.checklist_service import ChecklistService
 from checklist_bot.domain.entities import User
 from checklist_bot.domain.enums import ListType
+from checklist_bot.domain.exceptions import ListNotFoundError
 from checklist_bot.presentation.telegram.active_list import (
     forget_active_list,
     remember_active_list,
@@ -21,20 +22,23 @@ from checklist_bot.presentation.telegram.keyboards.checklists import (
     DeleteList,
     NewList,
     OpenList,
+    RenameList,
     ShowLists,
     checklist_keyboard,
     delete_confirmation_keyboard,
     list_type_keyboard,
     overview_keyboard,
 )
-from checklist_bot.presentation.telegram.messaging import edit_or_send
+from checklist_bot.presentation.telegram.messaging import edit_or_send, notify
 from checklist_bot.presentation.telegram.texts import (
     ask_name_text,
     checklist_text,
     choose_type_text,
     confirm_delete_text,
+    deleted_notice,
     deleted_text,
     overview_text,
+    rename_prompt_text,
 )
 
 
@@ -42,7 +46,12 @@ class NewListForm(StatesGroup):
     name = State()
 
 
+class RenameForm(StatesGroup):
+    name = State()
+
+
 _NEW_LIST_TYPE = "new_list_type"
+_RENAME_LIST_ID = "rename_list_id"
 
 
 def create_router() -> Router:
@@ -55,12 +64,15 @@ def create_router() -> Router:
     router.message.register(new_list_command, Command("newlist"))
     router.message.register(create_list, NewListForm.name, F.text, ~F.text.startswith("/"))
     router.message.register(cancel_new_list, NewListForm.name, F.text.startswith("/"))
+    router.message.register(rename_list, RenameForm.name, F.text, ~F.text.startswith("/"))
+    router.message.register(cancel_rename, RenameForm.name, F.text.startswith("/"))
 
     router.callback_query.register(lists_button, ShowLists.filter())
     router.callback_query.register(new_list_button, NewList.filter())
     router.callback_query.register(open_list, OpenList.filter())
     router.callback_query.register(clear_done, ClearDone.filter())
     router.callback_query.register(delete_list, DeleteList.filter())
+    router.callback_query.register(start_rename, RenameList.filter())
     return router
 
 
@@ -74,13 +86,8 @@ async def show_checklist(
     show_done: bool = False,
     editing: bool = False,
 ) -> None:
-    """Render a list in place of the callback's message and make it the active list.
-
-    Also abandons a half-finished /newlist, so the next text adds items to this list instead
-    of naming a new one.
-    """
+    """Render a list in place of the callback's message and make it the active list."""
     view = await service.view(actor=actor, list_id=list_id)
-    await state.set_state(None)
     await remember_active_list(state, list_id)
     await edit_or_send(
         callback,
@@ -102,11 +109,9 @@ async def lists_command(
 
 async def lists_button(
     callback: CallbackQuery,
-    state: FSMContext,
     current_user: User,
     checklist_service: ChecklistService,
 ) -> None:
-    await state.set_state(None)
     summaries = await checklist_service.lists_for(current_user)
     await edit_or_send(callback, overview_text(summaries), overview_keyboard(summaries))
     await callback.answer()
@@ -121,7 +126,6 @@ async def new_list_button(
     callback: CallbackQuery, callback_data: NewList, state: FSMContext
 ) -> None:
     if callback_data.list_type is None:
-        await state.set_state(None)
         await edit_or_send(callback, choose_type_text(), list_type_keyboard())
     else:
         await state.set_state(NewListForm.name)
@@ -189,15 +193,62 @@ async def clear_done(
     await callback.answer(f"Removed {removed} completed item{'s' if removed != 1 else ''}.")
 
 
+async def start_rename(
+    callback: CallbackQuery,
+    callback_data: RenameList,
+    state: FSMContext,
+    current_user: User,
+    checklist_service: ChecklistService,
+) -> None:
+    view = await checklist_service.view(actor=current_user, list_id=callback_data.list_id)
+    await state.set_state(RenameForm.name)
+    await state.update_data({_RENAME_LIST_ID: str(view.checklist.id)})
+    await edit_or_send(callback, rename_prompt_text(view.checklist))
+    await callback.answer()
+
+
+async def rename_list(
+    message: Message,
+    state: FSMContext,
+    current_user: User,
+    checklist_service: ChecklistService,
+) -> None:
+    list_id = UUID((await state.get_data())[_RENAME_LIST_ID])
+    try:
+        # An invalid name raises InvalidListNameError; the state is kept so the user can retry.
+        await checklist_service.rename_list(
+            actor=current_user, list_id=list_id, name=message.text or ""
+        )
+    except ListNotFoundError:
+        # Deleted, or the user was removed, meanwhile: stop waiting for a name, and stop
+        # adding text to that list.
+        await state.set_state(None)
+        await forget_active_list(state, list_id)
+        raise
+    await state.set_state(None)
+    await remember_active_list(state, list_id)
+    view = await checklist_service.view(actor=current_user, list_id=list_id)
+    await message.answer(
+        checklist_text(view, editing=False),
+        reply_markup=checklist_keyboard(view, show_done=False, editing=False),
+    )
+
+
+async def cancel_rename(message: Message, state: FSMContext) -> None:
+    """Any other command while a new name is expected (e.g. /cancel) abandons the rename."""
+    await state.set_state(None)
+    await message.answer("Cancelled. The list keeps its name.")
+
+
 async def delete_list(
     callback: CallbackQuery,
     callback_data: DeleteList,
+    bot: Bot,
     state: FSMContext,
     current_user: User,
     checklist_service: ChecklistService,
 ) -> None:
     list_id = callback_data.list_id
-    await state.set_state(None)
     if not callback_data.confirmed:
         view = await checklist_service.view(actor=current_user, list_id=list_id)
         await edit_or_send(
@@ -206,12 +257,13 @@ async def delete_list(
         await callback.answer()
         return
 
-    checklist = await checklist_service.delete_list(actor=current_user, list_id=list_id)
+    change = await checklist_service.delete_list(actor=current_user, list_id=list_id)
     await forget_active_list(state, list_id)
     summaries = await checklist_service.lists_for(current_user)
     await edit_or_send(
         callback,
-        f"{deleted_text(checklist)}\n\n{overview_text(summaries)}",
+        f"{deleted_text(change.checklist)}\n\n{overview_text(summaries)}",
         overview_keyboard(summaries),
     )
     await callback.answer()
+    await notify(bot, change.notify, deleted_notice(current_user, change.checklist))

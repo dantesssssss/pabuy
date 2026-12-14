@@ -48,3 +48,35 @@ class ChecklistView:
     @property
     def is_shared(self) -> bool:
         return len(self.members) > 1
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class MemberEntry:
+    user: User
+    role: MemberRole
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class MembersView:
+    """Who belongs to a list, as seen by one of its members (``role`` is theirs)."""
+
+    checklist: Checklist
+    role: MemberRole
+    members: list[MemberEntry]  # the owner first, then in joining order
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class InvitationPreview:
+    """What the person opening an invitation link is asked to join."""
+
+    checklist: Checklist
+    inviter: User
+    already_member: bool
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ListChange:
+    """The outcome of a membership change, and who should be told about it."""
+
+    checklist: Checklist
+    notify: list[User]

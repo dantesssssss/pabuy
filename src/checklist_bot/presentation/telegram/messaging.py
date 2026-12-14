@@ -1,9 +1,13 @@
-"""Updating the message a callback button belongs to."""
+"""Sending and updating messages: the tapped message, and notices to other users."""
 
 import logging
+from collections.abc import Iterable
 
-from aiogram.exceptions import TelegramBadRequest
+from aiogram import Bot
+from aiogram.exceptions import TelegramAPIError, TelegramBadRequest
 from aiogram.types import CallbackQuery, InlineKeyboardMarkup, Message
+
+from checklist_bot.domain.entities import User
 
 logger = logging.getLogger(__name__)
 
@@ -33,3 +37,16 @@ async def edit_or_send(
         raise RuntimeError(msg)
     # In a private chat the chat ID equals the user's ID.
     await bot.send_message(callback.from_user.id, text, reply_markup=reply_markup)
+
+
+async def notify(bot: Bot, users: Iterable[User], text: str) -> None:
+    """Tell other users about a change, after it was committed.
+
+    Best effort: a user who blocked the bot (or never pressed Start) cannot be messaged, and
+    that must not fail the request of the user who made the change.
+    """
+    for user in users:
+        try:
+            await bot.send_message(user.telegram_id, text)
+        except TelegramAPIError as error:
+            logger.info("Could not notify user %s: %s", user.id, error.message)

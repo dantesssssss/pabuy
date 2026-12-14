@@ -18,7 +18,8 @@ from typing import Any, cast
 import aiosqlite
 from aiogram import Bot
 from aiogram.client.session.base import BaseSession
-from aiogram.methods import EditMessageText, SendMessage, TelegramMethod
+from aiogram.exceptions import TelegramForbiddenError
+from aiogram.methods import EditMessageText, GetMe, SendMessage, TelegramMethod
 from aiogram.methods.base import TelegramType
 from aiogram.types import (
     CallbackQuery,
@@ -34,6 +35,8 @@ from checklist_bot.presentation.telegram.dispatcher import create_dispatcher
 
 ANNA = TelegramUser(id=42, is_bot=False, first_name="Anna", username="anna")
 BORIS = TelegramUser(id=43, is_bot=False, first_name="Boris")
+CAROL = TelegramUser(id=44, is_bot=False, first_name="Carol")
+THE_BOT = TelegramUser(id=1, is_bot=True, first_name="Checklists", username="checklist_test_bot")
 
 type Calls = list[TelegramMethod[Any]]
 
@@ -43,15 +46,23 @@ class TelegramUnavailableError(Exception):
 
 
 class RecordingSession(BaseSession):
-    """Records Bot API calls instead of sending them. Every call returns None, or raises
-    ``TelegramUnavailableError`` when created with ``fail=True``.
+    """Records Bot API calls instead of sending them. ``getMe`` returns ``THE_BOT``; every
+    other call returns None, or raises ``TelegramUnavailableError`` when created with
+    ``fail=True``. Messages to the chats in ``blocked`` fail as if the user blocked the bot.
 
     Method signatures (including the ``timeout`` parameters) are fixed by aiogram's BaseSession.
     """
 
-    def __init__(self, *, fail: bool = False, database: str | None = None) -> None:
+    def __init__(
+        self,
+        *,
+        fail: bool = False,
+        blocked: frozenset[int] = frozenset(),
+        database: str | None = None,
+    ) -> None:
         super().__init__()
         self.fail = fail
+        self.blocked = blocked
         self.requests: Calls = []
         self._database = database
         self.calls_while_write_locked: list[str] = []
@@ -67,6 +78,10 @@ class RecordingSession(BaseSession):
             self.calls_while_write_locked.append(type(method).__name__)
         if self.fail:
             raise TelegramUnavailableError
+        if isinstance(method, SendMessage) and method.chat_id in self.blocked:
+            raise TelegramForbiddenError(method=method, message="Forbidden: bot was blocked")
+        if isinstance(method, GetMe):
+            return cast(TelegramType, THE_BOT)
         return cast(TelegramType, None)
 
     async def stream_content(
@@ -91,11 +106,12 @@ class BotHarness:
         user: TelegramUser = ANNA,
         *,
         telegram_fails: bool = False,
+        blocked_by: frozenset[int] = frozenset(),
     ) -> None:
         self.user = user
         self.chat = Chat(id=user.id, type="private")
         database = session_factory.kw["bind"].url.database
-        self.telegram = RecordingSession(fail=telegram_fails, database=database)
+        self.telegram = RecordingSession(fail=telegram_fails, blocked=blocked_by, database=database)
         self.bot = Bot("123456:TEST", session=self.telegram)
         self.dispatcher = create_dispatcher(session_factory=session_factory)
         self._ids = count(1)
@@ -113,7 +129,7 @@ class BotHarness:
         return await self._feed(update)
 
     async def tap(self, label: str) -> Calls:
-        """Tap the button with this label in the bot's most recent keyboard."""
+        """Tap the button with this label in the latest keyboard in the user's chat."""
         return await self.tap_data(self.button_data(label))
 
     async def tap_data(self, data: str) -> Calls:
@@ -126,6 +142,14 @@ class BotHarness:
             data=data,
         )
         return await self._feed(Update(update_id=next(self._ids), callback_query=callback))
+
+    def sent_to(self, user: TelegramUser) -> list[str]:
+        """Texts this harness's bot sent to another user's chat (notices)."""
+        return [
+            call.text
+            for call in self.telegram.requests
+            if isinstance(call, SendMessage) and call.chat_id == user.id
+        ]
 
     def latest_text(self) -> str:
         return self._latest_render().text or ""
@@ -157,19 +181,38 @@ class BotHarness:
             message_id=next(self._ids), date=datetime.now(UTC), chat=chat, text=text, **extra
         )
 
+    def _renders(self) -> list[SendMessage | EditMessageText]:
+        """Messages the bot sent or edited in this user's own chat, oldest first."""
+        return [
+            call
+            for call in self.telegram.requests
+            if isinstance(call, SendMessage | EditMessageText) and call.chat_id == self.chat.id
+        ]
+
     def _latest_render(self) -> SendMessage | EditMessageText:
-        for call in reversed(self.telegram.requests):
-            if isinstance(call, SendMessage | EditMessageText):
-                return call
-        msg = "The bot has not sent or edited any message"
-        raise AssertionError(msg)
+        renders = self._renders()
+        if not renders:
+            msg = "The bot has not sent or edited any message in this chat"
+            raise AssertionError(msg)
+        return renders[-1]
 
     def _latest_markup(self) -> InlineKeyboardMarkup:
-        markup = self._latest_render().reply_markup
-        if not isinstance(markup, InlineKeyboardMarkup):
-            msg = f"The latest message has no inline keyboard: {self.latest_text()!r}"
+        """The keyboard of the newest message that still has one, as in a real chat.
+
+        A new message without buttons (a notice, a link) leaves the keyboards above it
+        tappable. An edit changes the tapped message, which ``tap()`` takes to be the newest
+        one with a keyboard: it replaces that keyboard, or removes it if it has none.
+        """
+        keyboards: list[InlineKeyboardMarkup] = []
+        for render in self._renders():
+            if isinstance(render, EditMessageText) and keyboards:
+                keyboards.pop()
+            if isinstance(render.reply_markup, InlineKeyboardMarkup):
+                keyboards.append(render.reply_markup)
+        if not keyboards:
+            msg = f"No message in this chat has buttons left; latest: {self.latest_text()!r}"
             raise AssertionError(msg)
-        return markup
+        return keyboards[-1]
 
 
 async def _is_write_locked(database: str) -> bool:

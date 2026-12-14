@@ -10,7 +10,7 @@ from datetime import datetime
 from uuid import UUID
 
 from checklist_bot.application.read_models import ChecklistSummary
-from checklist_bot.domain.entities import Checklist, ListItem, ListMember, User
+from checklist_bot.domain.entities import Checklist, Invitation, ListItem, ListMember, User
 
 
 class FakeUnitOfWork:
@@ -85,21 +85,30 @@ class FakeChecklistRepository:
 
     async def add(self, checklist: Checklist, owner: ListMember) -> None:
         self.lists[checklist.id] = replace(checklist)
-        self.add_member(owner)
+        await self.add_member(owner)
 
-    def add_member(self, member: ListMember) -> None:
-        """Test setup only: sharing is not implemented yet."""
+    async def add_member(self, member: ListMember) -> None:
         self.memberships[(member.list_id, member.user_id)] = member
+
+    async def remove_member(self, list_id: UUID, user_id: UUID) -> None:
+        self.memberships.pop((list_id, user_id), None)
 
     async def get(self, list_id: UUID) -> Checklist | None:
         checklist = self.lists.get(list_id)
         return None if checklist is None else replace(checklist)
 
+    async def lock(self, list_id: UUID) -> None:
+        """Nothing to do: service tests run one call at a time (see test_concurrency.py)."""
+
+    async def update(self, checklist: Checklist) -> None:
+        self.lists[checklist.id] = replace(checklist)
+
     async def get_member(self, list_id: UUID, user_id: UUID) -> ListMember | None:
         return self.memberships.get((list_id, user_id))
 
     async def members(self, list_id: UUID) -> list[ListMember]:
-        return [m for (lid, _), m in self.memberships.items() if lid == list_id]
+        found = [m for (lid, _), m in self.memberships.items() if lid == list_id]
+        return sorted(found, key=lambda member: (not member.is_owner, member.joined_at))
 
     async def summaries_for_user(self, user_id: UUID) -> list[ChecklistSummary]:
         summaries = []
@@ -132,3 +141,23 @@ class FakeChecklistRepository:
             del self.memberships[key]
         for item in await self._items.for_list(list_id):
             await self._items.delete(item.id)
+
+
+class FakeInvitationRepository:
+    def __init__(self) -> None:
+        self.invitations: dict[UUID, Invitation] = {}
+
+    async def add(self, invitation: Invitation) -> None:
+        self.invitations[invitation.id] = replace(invitation)
+
+    async def get_by_token_hash(self, token_hash: str) -> Invitation | None:
+        for invitation in self.invitations.values():
+            if invitation.token_hash == token_hash:
+                return replace(invitation)
+        return None
+
+    async def mark_accepted(self, invitation: Invitation) -> bool:
+        if self.invitations[invitation.id].accepted_at is not None:
+            return False
+        self.invitations[invitation.id] = replace(invitation)
+        return True

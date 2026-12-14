@@ -15,6 +15,7 @@ MAX_LIST_NAME_LENGTH = 100
 # rejects keyboards of more than about 100 buttons.
 MAX_ACTIVE_ITEMS = 50
 MAX_LISTS_PER_USER = 30
+MAX_MEMBERS_PER_LIST = 10
 
 
 @dataclass(slots=True, kw_only=True)
@@ -36,6 +37,15 @@ class Checklist:
             created_at=now,
             updated_at=now,
         )
+
+    def rename(self, name: str, *, now: datetime) -> bool:
+        """Rename the list. Returns False if the normalised name is unchanged."""
+        new_name = validate_list_name(name)
+        if new_name == self.name:
+            return False
+        self.name = new_name
+        self.updated_at = now
+        return True
 
 
 def validate_list_name(name: str) -> str:

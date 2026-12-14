@@ -81,3 +81,32 @@ def test_only_the_owner_may_delete_a_list() -> None:
     editor = ListMember(list_id=list_id, user_id=BORIS, role=MemberRole.EDITOR, joined_at=NOW)
     with pytest.raises(PermissionDeniedError):
         editor.ensure_can_delete_list()
+
+
+def test_only_the_owner_manages_membership_and_only_editors_leave() -> None:
+    list_id = uuid4()
+    owner = ListMember.owner(list_id=list_id, user_id=ANNA, now=NOW)
+    editor = ListMember.editor(list_id=list_id, user_id=BORIS, now=NOW)
+
+    owner.ensure_can_invite()
+    owner.ensure_can_remove_members()
+    editor.ensure_can_leave()
+    for forbidden in (
+        editor.ensure_can_invite,
+        editor.ensure_can_remove_members,
+        owner.ensure_can_leave,
+    ):
+        with pytest.raises(PermissionDeniedError):
+            forbidden()
+
+
+def test_rename_validates_and_reports_whether_anything_changed() -> None:
+    checklist = make_list("Groceries")
+    later = NOW + timedelta(minutes=1)
+
+    assert checklist.rename(" Groceries ", now=later) is False
+    assert checklist.updated_at == NOW
+    assert checklist.rename("Weekly  shop", now=later) is True
+    assert (checklist.name, checklist.updated_at) == ("Weekly shop", later)
+    with pytest.raises(InvalidListNameError):
+        checklist.rename("  ", now=later)
