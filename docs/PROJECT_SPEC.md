@@ -85,7 +85,7 @@ owner-only, as the requirements state.
 
 | ID    | Use case | Actor | Outline |
 |-------|----------|-------|---------|
-| UC-1  | Register | Anyone | Sends `/start`. The bot creates the user if they are new and shows the main menu. |
+| UC-1  | Register | Anyone | Sends `/start`. The bot creates the user if they are new and shows the main menu. **Implemented** (greeting only; no menu until lists exist). Any private-chat message or button tap registers the sender, not only `/start`. |
 | UC-2  | Create list | User | Chooses the type and enters a name. The bot creates the list and makes the user its owner. |
 | UC-3  | Add items | Member | Opens a list and sends one or more titles. The bot adds the items and refreshes the list. |
 | UC-4  | Tick or untick an item | Member | Taps an item button. The bot updates completion and edits the message. |
@@ -117,8 +117,8 @@ A bot cannot start a private conversation. It can only message users who have pr
   timeout, so the button spinner does not hang.
 - **Consistency:** concurrent ticks by two members must not leave an item in a state neither
   of them chose (see TELEGRAM_INTEGRATION.md §4).
-- **Privacy:** the bot stores only the data it needs: Telegram ID, username and display
-  name (open question), plus list content.
+- **Privacy:** the bot stores only the data it needs: Telegram ID, first name and
+  username, plus list content.
 - **Security:** invitation tokens are unguessable, expiring and single-use. Every action
   checks membership; callback data is never trusted on its own.
 - **Operability:** configuration comes from environment variables; logs go to stderr.
@@ -145,6 +145,9 @@ Candidates, not commitments:
    one person (proposed: single use).
 3. How changes propagate to other members: edit their open list message, send a
    notification, or both. Should notifications be optional per user?
-4. Which display name to show for "completed by" when a user has no username. This probably
-   requires storing the Telegram first name.
-5. Whether removing an item deletes it permanently or archives it.
+4. Whether removing an item deletes it permanently or archives it.
+
+### Resolved
+
+- *Display name for users without a username* (2026-12-14): the Telegram first name is
+  stored and refreshed on every update. It is shown when there is no username.

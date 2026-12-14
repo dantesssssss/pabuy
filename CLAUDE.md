@@ -22,8 +22,15 @@ Standing instructions for Claude Code in this repository.
   design, never the test, when it fails.
 - Business rules (permissions, completion, invitation validity) live in domain entities and
   application services. Handlers only parse input, call a service and render the result.
-- Pass dependencies through constructors and aiogram workflow data or middleware data. Do not
-  add a DI container, global state or module-level singletons beyond `get_settings()`.
+- Pass dependencies through constructors and aiogram middleware data. New services are
+  constructed in `DatabaseMiddleware`. Do not add a DI container, global state or
+  module-level singletons beyond `get_settings()`.
+- Handler modules expose `create_router()`; never define a module-level router.
+- Services that change data call `UnitOfWork.commit()` once their changes are complete,
+  before returning. Handlers and repositories never commit, and Telegram calls never happen
+  inside an open write transaction.
+- Handlers needing the acting user take a `current_user: User` parameter (set by
+  `UserMiddleware`); never look users up by Telegram ID in a handler.
 - Avoid unnecessary abstractions: no interface without a second implementation or a test
   that needs it, no base classes for one subclass, no empty placeholder modules.
 
@@ -64,6 +71,15 @@ Standing instructions for Claude Code in this repository.
   ```bash
   uv run ruff check . && uv run ruff format --check . && uv run mypy && uv run pytest
   ```
+
+## Commits
+
+- Use Conventional Commits with only the types and scopes listed in `docs/DEVELOPMENT.md` §7:
+  `feat`, `fix`, `refactor`, `perf`, `test`, `docs`, `build`, `ci`, `chore`.
+  Example: `feat(lists): add shopping list creation`.
+- Imperative, lowercase description, no trailing period, header within 72 characters.
+  The body explains why.
+- When suggesting or writing a commit message, follow this format. Commit only when asked.
 
 ## Claude Code skills
 

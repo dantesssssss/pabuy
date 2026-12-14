@@ -1,8 +1,9 @@
 # Telegram integration
 
-How the bot talks to Telegram, and the constraints the features must respect. Only §1 and
-§2 are implemented today (bot and dispatcher factories, long polling). The rest describes
-the intended design.
+How the bot talks to Telegram, and the constraints the features must respect. Implemented
+today: §1 (long polling), §2 (middlewares, per-user isolation, private-chat routing, the
+`/start` router) and §8 (HTML escaping in the greeting). The rest describes the intended
+design.
 
 References: [Bot API](https://core.telegram.org/bots/api),
 [Bot features](https://core.telegram.org/bots/features), [Bots FAQ](https://core.telegram.org/bots/faq),
@@ -42,15 +43,22 @@ dispatcher feeds it through:
 outer middlewares → router filters → inner middlewares → handler
 ```
 
-- **Routers:** one per feature module in `presentation/telegram/handlers/` (for example
-  `start.py`, `lists.py`, `items.py`, `invitations.py`), included in `create_dispatcher()`.
+- **Routers:** one per feature module in `presentation/telegram/handlers/` (`start.py`
+  today; later `lists.py`, `items.py`, `invitations.py`). Each module exposes
+  `create_router()`, which `create_dispatcher()` includes. Order matters: the first
+  matching handler wins.
 - **Filters:** `CommandStart()`, `Command("lists")`, `F.text`, and `SomeCallback.filter()`
   for buttons.
-- **Middlewares:** the database/service middleware (ARCHITECTURE.md §4) and possibly a
-  user-registration middleware that upserts the `User` (Telegram ID, username) on every
-  update.
-- **Private chats only:** register handlers with a chat-type filter
-  (`F.chat.type == "private"`), or ignore other chats in a middleware.
+- **Middlewares** (implemented): `DatabaseMiddleware` opens a session per update and
+  provides the services, which commit before the handler replies. `UserMiddleware` runs for
+  messages and callback queries only; it registers the sender and provides `current_user`
+  (ARCHITECTURE.md §4).
+- **Private chats only:** every router applies `F.chat.type == ChatType.PRIVATE` to its
+  message handlers, and callback routers will filter on `F.message.chat.type`.
+  `UserMiddleware` only registers senders of private-chat messages and button taps.
+  Updates from groups, and business-account messages, fall through unhandled.
+- **Isolation:** the dispatcher uses `SimpleEventIsolation`, so one user's updates in one
+  chat are handled one at a time, while different users still run concurrently.
 
 ## 3. Inline keyboards
 
@@ -104,8 +112,9 @@ Invitations use [deep links](https://core.telegram.org/bots/features#deep-linkin
   **Start** button; pressing it sends `/start <payload>`. A user who already has the chat
   open also sends `/start <payload>` (some clients need one more tap).
 - In aiogram: `CommandStart(deep_link=True)` matches `/start` with a payload, and the
-  handler reads it from `CommandObject.args`. Register it **before** the plain
-  `CommandStart()` handler. `aiogram.utils.deep_linking.create_start_link(bot, token)`
+  handler reads it from `CommandObject.args`. The existing `CommandStart()` handler in
+  `start.py` matches `/start` **with or without** a payload, so the invitation router must
+  be included **before** the start router. `aiogram.utils.deep_linking.create_start_link(bot, token)`
   builds the URL (it calls `getMe` once to learn the bot's username).
 - The payload is only a lookup key. Never put list IDs or anything meaningful in it.
 

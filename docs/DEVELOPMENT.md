@@ -57,6 +57,10 @@ Rules:
   or network I/O) inside coroutines.
 - **Naming:** modules and functions `snake_case`; classes `PascalCase`; ORM models end in
   `Model` (`ChecklistModel`) to keep them apart from domain entities (`Checklist`).
+  Repository implementations are prefixed `SqlAlchemy` (`SqlAlchemyUserRepository`).
+- **Routers:** each handler module exposes `create_router() -> Router` and registers its
+  handlers inside it. No module-level routers (see ARCHITECTURE.md §6).
+- **Timestamps:** every datetime column uses `UtcDateTime`; passing a naive datetime raises.
 - **Domain objects:** `@dataclass(slots=True)`, with methods that enforce invariants. No
   framework imports.
 - **Errors:** raise `DomainError` subclasses for rule violations. Do not catch broad
@@ -77,8 +81,10 @@ tests/
 |------|-----|
 | Domain entities | Plain unit tests of invariants (completion, roles, invitation validity). |
 | Application services | Unit tests with small in-memory fakes implementing the repository protocols. No mocks of SQLAlchemy. |
-| Repositories | Integration tests against a temporary SQLite file (`tmp_path`), schema created by Alembic or `Base.metadata.create_all`. |
-| Handlers | Keep them thin enough that service tests cover the logic. Test handlers directly only when they do non-trivial rendering or callback parsing. Do not spin up a fake Telegram server. |
+| Repositories | Integration tests against a temporary SQLite file. The `session_factory` fixture in `tests/integration/conftest.py` provides a fresh database with the current schema. |
+| Services | Also assert commits: use a fake `UnitOfWork` that counts `commit()` calls, so a missing commit (data silently discarded) or a needless one (a write lock on every update) is caught. |
+| Middlewares | Call the middleware directly with a stub handler (`test_user_middleware.py`). Behaviour that depends on the real dispatcher (middleware order, which update types are covered, commit before reply) is covered by the end-to-end flow tests. |
+| Handlers | Keep them thin enough that service tests cover the logic. Test rendering through pure functions (`welcome_text`). For each user-facing flow, add one end-to-end test that feeds an `Update` into the real `create_dispatcher()` with a `RecordingSession` in place of Telegram (`tests/integration/test_start_flow.py`). Do not spin up a fake Telegram server. |
 | Architecture | `tests/unit/test_architecture.py` enforces the layer import rules. |
 | Schema drift | `tests/integration/test_migrations.py` upgrades an empty database to head and runs `alembic check`. |
 
@@ -137,16 +143,79 @@ uv run alembic check                 # fail if models and migrations differ
   outside your machine; add a new one instead.
 - Check that `downgrade()` actually works for each new revision.
 
-## 7. Troubleshooting
+## 7. Commits
+
+This project uses [Conventional Commits 1.0.0](https://www.conventionalcommits.org/en/v1.0.0/).
+Commits before `feat(users): add user registration and /start` predate the convention.
+
+### Format
+
+```text
+<type>(<scope>): <description>
+
+[optional body: what changed and why]
+
+[optional footer(s), e.g. BREAKING CHANGE: ...]
+```
+
+- **Description:** imperative mood ("add", not "added" or "adds"), lowercase first word,
+  no trailing period. Keep the header line within 72 characters.
+- **Body:** explain *why*, and any decision a reader could not infer from the diff. Wrap at
+  72 characters. Optional for small changes.
+- **One logical change per commit.** A model change and its Alembic migration belong in the
+  same commit; documentation for a change goes in the commit that makes the change.
+
+### Types
+
+| Type | Use for | Example |
+|------|---------|---------|
+| `feat` | New user-visible behaviour | `feat(lists): add shopping list creation` |
+| `fix` | A bug fix | `fix(users): keep registration when the reply fails` |
+| `refactor` | Code change with no behaviour change | `refactor(bot): build routers per dispatcher` |
+| `perf` | Performance improvement | `perf(db): index list_items by list and state` |
+| `test` | Adding or correcting tests only | `test(items): cover concurrent completion` |
+| `docs` | Documentation only | `docs: describe the invitation flow` |
+| `build` | Dependencies, `pyproject.toml`, `uv.lock`, packaging | `build(deps): bump aiogram to 3.35` |
+| `ci` | CI configuration | `ci: run ruff, mypy and pytest on push` |
+| `chore` | Maintenance that fits none of the above (tooling config, `.gitignore`) | `chore: ignore local SQLite files` |
+
+No other types are used.
+
+### Scopes
+
+Optional, but preferred when a change sits in one area. Use a **feature** scope for
+behaviour and a **technical** scope for cross-cutting work:
+
+| Scope | Area |
+|-------|------|
+| `users`, `lists`, `items`, `invitations` | A product feature, across all layers |
+| `bot` | Telegram wiring: dispatcher, middlewares, shared keyboards |
+| `db` | Engine, ORM base, column types, migration environment |
+| `config` | Settings and `.env` handling |
+| `deps` | Dependency changes (with `build`) |
+
+Add a new scope only for a new feature area, and list it here when you do.
+
+### Breaking changes
+
+Mark a commit `!` (e.g. `feat(config)!: require ADMIN_ID`) and add a `BREAKING CHANGE:`
+footer when deploying it needs manual action:
+
+- a new required environment variable or a renamed one;
+- a migration that cannot be downgraded or that deletes data;
+- a change that invalidates existing callback buttons or invitation links in chats.
+
+## 8. Troubleshooting
 
 | Symptom | Cause |
 |---------|-------|
 | `ValidationError: bot_token Field required` | No `BOT_TOKEN` in `.env` or the environment, or the command was not run from the project root. |
 | `Telegram rejected BOT_TOKEN` | The token is wrong or was revoked in @BotFather. |
 | `TelegramConflictError` / 409 | Another process is polling the same token. |
+| `no such table: users` on every update | The database was not migrated. Run `uv run alembic upgrade head`. |
 | `ImportError: ... requires that the Python 'greenlet' library is installed` | SQLAlchemy was installed without the `asyncio` extra. Run `uv sync`. |
 
-## 8. Claude Code skills
+## 9. Claude Code skills
 
 Full details, sources and install commands are in [SKILLS.md](SKILLS.md). Summary:
 

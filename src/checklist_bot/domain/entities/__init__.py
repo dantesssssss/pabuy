@@ -1,4 +1,8 @@
-"""Domain entities as plain dataclasses: User, Checklist, ListMember, ListItem, Invitation.
+"""Domain entities as plain dataclasses.
 
-Not implemented yet; see docs/DATABASE.md for their attributes and relationships.
+Implemented: User. Planned: Checklist, ListMember, ListItem, Invitation; see docs/DATABASE.md.
 """
+
+from checklist_bot.domain.entities.user import User
+
+__all__ = ["User"]
