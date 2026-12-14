@@ -1,0 +1,107 @@
+# checklist-bot
+
+A small Telegram bot for personal and shared checklists: to-do lists, shopping lists and
+tickable items, shared between people through Telegram invitation links. It is built for two
+people first, with room for more users later.
+
+> **Status: project skeleton.** Configuration, tooling, persistence wiring, the migration
+> environment and documentation are in place. The bot starts and long-polls Telegram, but
+> it has no handlers yet, so it ignores every message. See [Implementation status](#implementation-status).
+
+## Technology stack
+
+| Concern              | Choice                                               |
+|----------------------|------------------------------------------------------|
+| Language             | Python 3.12+                                         |
+| Telegram framework   | [aiogram](https://docs.aiogram.dev/) 3.x (asyncio)   |
+| Database             | SQLite through `aiosqlite`                           |
+| ORM and migrations   | SQLAlchemy 2.x (async) and Alembic                   |
+| Configuration        | pydantic-settings (`.env` plus environment variables) |
+| Tests                | pytest with pytest-asyncio                           |
+| Lint and format      | Ruff                                                 |
+| Type checking        | mypy (strict) with the pydantic plugin               |
+| Project management   | [uv](https://docs.astral.sh/uv/)                     |
+
+## Prerequisites
+
+- [uv](https://docs.astral.sh/uv/getting-started/installation/). It installs Python 3.12
+  for you if it is missing.
+- A Telegram bot token: message [@BotFather](https://t.me/BotFather), send `/newbot` and copy
+  the token it gives you.
+
+## Installation
+
+```bash
+git clone <repository-url>
+cd <repository-directory>
+uv sync              # creates .venv and installs runtime and dev dependencies from uv.lock
+```
+
+## Environment setup
+
+```bash
+cp .env.example .env
+```
+
+Then edit `.env`:
+
+| Variable       | Required | Default                                  | Meaning                                    |
+|----------------|----------|------------------------------------------|--------------------------------------------|
+| `BOT_TOKEN`    | yes      | none                                     | Token from @BotFather. Keep it secret.     |
+| `DATABASE_URL` | no       | `sqlite+aiosqlite:///./checklist_bot.db` | SQLAlchemy async URL                       |
+| `LOG_LEVEL`    | no       | `INFO`                                   | `DEBUG`, `INFO`, `WARNING`, `ERROR`, `CRITICAL` |
+| `ENVIRONMENT`  | no       | `development`                            | `development` or `production`              |
+
+Environment variables override `.env`. Run commands from the project root, because both
+`.env` and the default SQLite path are resolved relative to the current directory.
+`.env` is git-ignored: never commit real credentials.
+
+## Running
+
+```bash
+uv run alembic upgrade head   # create or upgrade the database (no migrations exist yet)
+uv run checklist-bot          # start long polling; stop with Ctrl+C
+```
+
+Only one process may poll a given bot token at a time. A second one gets
+`409 Conflict` from Telegram.
+
+## Development commands
+
+```bash
+uv sync                          # install or refresh dependencies
+uv run pytest                    # run all tests
+uv run pytest tests/unit         # unit tests only
+uv run ruff check .              # lint
+uv run ruff check --fix .        # lint and apply safe fixes
+uv run ruff format .             # format
+uv run ruff format --check .     # verify formatting (CI-style)
+uv run mypy src/                 # type-check the application (`uv run mypy` also checks tests)
+uv run alembic revision --autogenerate -m "describe change"   # new migration
+uv run alembic upgrade head      # apply migrations
+```
+
+## Implementation status
+
+| Area                                                     | Status          |
+|----------------------------------------------------------|-----------------|
+| Project layout, tooling (uv, Ruff, mypy, pytest)         | Done            |
+| Typed settings (`.env` / environment)                    | Done            |
+| Bot and dispatcher factories, entry point, long polling  | Done            |
+| Async SQLAlchemy engine and session factory              | Done            |
+| Alembic environment (async, SQLite batch mode)           | Done, no revisions yet |
+| Domain enums (`ListType`, `MemberRole`), `DomainError`   | Done            |
+| Domain entities, repositories, services                  | Not started     |
+| Telegram handlers, keyboards, middlewares                | Not started     |
+| Invitations and deep links                               | Not started     |
+| Docker, CI                                               | Not planned yet |
+
+## Documentation
+
+- [docs/PROJECT_SPEC.md](docs/PROJECT_SPEC.md): product requirements, roles and use cases
+- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): layers, dependency rule and update flow
+- [docs/DATABASE.md](docs/DATABASE.md): entities, relationships, constraints and SQLite notes
+- [docs/TELEGRAM_INTEGRATION.md](docs/TELEGRAM_INTEGRATION.md): polling, callbacks, deep links, invitations
+- [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md): setup, conventions, testing and migrations
+- [docs/SKILLS.md](docs/SKILLS.md): recommended Claude Code skills and plugins
+- [CLAUDE.md](CLAUDE.md): standing instructions for Claude Code sessions

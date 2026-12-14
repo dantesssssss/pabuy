@@ -1,0 +1,9 @@
+"""SQLAlchemy ORM models.
+
+Import every model module here: Alembic reads ``Base.metadata`` from this package, and a model
+that is never imported is invisible to ``alembic revision --autogenerate``.
+"""
+
+from checklist_bot.infrastructure.persistence.models.base import Base
+
+__all__ = ["Base"]
