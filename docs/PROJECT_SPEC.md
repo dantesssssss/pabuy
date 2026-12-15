@@ -144,7 +144,8 @@ A bot cannot start a private conversation. It can only message users who have pr
 - **Security:** invitation tokens are unguessable, expiring and single-use. Every action
   checks membership; callback data is never trusted on its own.
 - **Operability:** configuration comes from environment variables; logs go to stderr. On a
-  server the bot runs as a systemd service with daily database backups (DEPLOYMENT.md).
+  server the bot runs as a systemd service with daily database backups, and tells the admin
+  on Telegram when it or a backup fails (DEPLOYMENT.md).
 
 ## 6. Future functionality
 

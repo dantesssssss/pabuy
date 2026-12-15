@@ -52,8 +52,8 @@ main() {
         "$uv" sync --frozen --no-dev --no-editable --compile-bytecode \
         --reinstall-package checklist-bot
 
-    sudo install -m 644 deploy/checklist-bot.service deploy/checklist-bot-backup.service \
-        deploy/checklist-bot-backup.timer /etc/systemd/system/
+    # Every unit in deploy/, so a unit added later is installed without editing this line.
+    sudo install -m 644 deploy/*.service deploy/*.timer /etc/systemd/system/
     sudo systemctl daemon-reload
     sudo systemctl enable --quiet checklist-bot.service checklist-bot-backup.timer
     sudo systemctl start checklist-bot-backup.timer

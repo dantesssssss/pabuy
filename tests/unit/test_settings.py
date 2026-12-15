@@ -9,6 +9,8 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 ENV_EXAMPLE = PROJECT_ROOT / ".env.example"
 SERVER_ENV_EXAMPLE = PROJECT_ROOT / "deploy" / "checklist-bot.env.example"
 SERVICE_UNIT = PROJECT_ROOT / "deploy" / "checklist-bot.service"
+# Read by deploy/ scripts on the server, not by the bot.
+SERVER_ONLY_SETTINGS = {ENV_EXAMPLE: set(), SERVER_ENV_EXAMPLE: {"ALERT_CHAT_ID"}}
 SETTINGS_ENV_VARS = ("BOT_TOKEN", "DATABASE_URL", "LOG_LEVEL", "ENVIRONMENT")
 FAKE_TOKEN = "123456:test-token"
 
@@ -105,7 +107,8 @@ def test_env_example_documents_every_setting(example: Path) -> None:
         if line.strip() and not line.lstrip().startswith("#")
     }
 
-    assert documented == {name.upper() for name in Settings.model_fields}
+    expected = {name.upper() for name in Settings.model_fields} | SERVER_ONLY_SETTINGS[example]
+    assert documented == expected
 
 
 def test_the_server_keeps_its_database_where_the_service_may_write() -> None:

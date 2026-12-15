@@ -98,8 +98,8 @@ The open list is remembered in memory, so after a restart open it again with `/l
 The bot runs on a Linux server as a systemd service, deployed from a git checkout with uv:
 no Docker, no open ports. [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) covers the first-time
 setup on an Azure VM with Ubuntu 24.04, deploying and rolling back with
-`deploy/update.sh`, logs, and the daily database backups. The files it installs are in
-`deploy/`.
+`deploy/update.sh`, logs, the daily database backups, and the Telegram alert the bot sends
+you when it or a backup fails. The files it installs are in `deploy/`.
 
 ## Development commands
 
@@ -133,6 +133,7 @@ uv run alembic upgrade head      # apply migrations
 | Change notices for the other members of a shared list    | Done            |
 | Editing other members' open list messages in place       | Not planned yet |
 | Running on a Linux server: systemd service, deploy script, daily backups | Done |
+| Telegram alert to the admin when the bot or a backup fails | Done |
 | Docker                                                   | Not planned     |
 | CI                                                       | Not yet         |
 
