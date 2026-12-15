@@ -1,0 +1,42 @@
+# Tells the admin on Telegram that %i failed. Not started by hand: the bot's and the backup's
+# units start it through OnFailure=. See docs/DEPLOYMENT.md §7.
+
+[Unit]
+Description=Telegram alert: %i failed
+Documentation=file:/opt/checklist-bot/docs/DEPLOYMENT.md
+
+[Service]
+Type=oneshot
+# The bot's user: a user of its own (DynamicUser=) could not ask systemd about the bot.
+User=checklist-bot
+Group=checklist-bot
+# Reads the failed unit's log.
+SupplementaryGroups=systemd-journal
+# BOT_TOKEN to send with, ALERT_CHAT_ID to send to.
+EnvironmentFile=/etc/checklist-bot/env
+# /var/lib/checklist-bot-alert: when the bot last crashed and when that was reported.
+StateDirectory=checklist-bot-alert
+StateDirectoryMode=0700
+ExecStart=/opt/checklist-bot/deploy/alert.sh %i
+
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectKernelLogs=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+ProtectProc=invisible
+RestrictAddressFamilies=AF_UNIX AF_NETLINK AF_INET AF_INET6
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+UMask=0077

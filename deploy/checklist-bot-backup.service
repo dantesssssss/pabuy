@@ -4,6 +4,8 @@
 [Unit]
 Description=Back up the checklist bot's database
 Documentation=file:/opt/checklist-bot/docs/DEPLOYMENT.md
+# Tell the admin on Telegram when a backup fails.
+OnFailure=checklist-bot-alert@%n.service
 
 [Service]
 Type=oneshot

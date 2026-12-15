@@ -13,7 +13,8 @@ bot's Python 3.12 itself, so the system's Python does not matter.
 | Configuration, with the bot token | `/etc/checklist-bot/env` (mode `600`) | root |
 | The SQLite database | `/var/lib/checklist-bot/checklist_bot.db` | `checklist-bot` |
 | Backups, daily and before every deploy | `/var/lib/checklist-bot/backups/` | `checklist-bot` |
-| The service, the backup job and its timer | `deploy/*.service`, `deploy/*.timer`, installed into `/etc/systemd/system` | root |
+| The service, the backup job and its timer, the failure alert | `deploy/*.service`, `deploy/*.timer`, installed into `/etc/systemd/system` | root |
+| When the bot last crashed, and when that was reported | `/var/lib/checklist-bot-alert/` | `checklist-bot` |
 | Logs | the systemd journal: `journalctl -u checklist-bot` | |
 
 The bot runs as `checklist-bot`, a system user that cannot log in. systemd starts it at boot,
@@ -26,7 +27,7 @@ migration needs no extra step. A configuration error stops the bot with exit sta
 which systemd does not retry, and the journal names the setting. That covers a missing or
 malformed setting and a token Telegram rejects at startup. Any other failure is retried
 every 10 seconds, including a wrong `DATABASE_URL`, which makes the migration step fail
-(§8).
+(§9). Either way, the bot messages you on Telegram (§7).
 
 No port needs to be open for the bot: long polling only makes outgoing HTTPS requests to
 `api.telegram.org`.
@@ -82,7 +83,8 @@ Run these on the VM (`ssh azureuser@<vm-public-ip>`), as your admin user.
    ```
 
    The template already points `DATABASE_URL` into `/var/lib/checklist-bot`, the only place
-   the service may write, and sets `ENVIRONMENT=production`.
+   the service may write, and sets `ENVIRONMENT=production`. Set `ALERT_CHAT_ID` once the
+   bot runs (§7).
 
 5. **Moving data from your computer** (only if you have real lists there). Stop the bot on
    your computer first, then copy its database through your home directory on the VM,
@@ -127,6 +129,11 @@ then checks out the latest `develop`, installs exactly what `uv.lock` pins, rein
 systemd units, and restarts the bot. The restart runs the migrations, waits for updates
 being handled and pending change notices (about ten seconds at most), then starts the new
 version. If a later step fails, the script says so and prints the command that goes back.
+
+The shell reads `update.sh` before the checkout, so a deploy runs the steps of the version
+already on the server. When a change edits `update.sh` itself, run it a second time to apply
+the new steps. The units it installs are whatever `deploy/` holds, so a new unit needs no
+second run.
 
 **Rolling back.** `update.sh <commit-or-tag>` deploys that version instead. If the version
 you are leaving ran a migration, the older code may not understand the database. Restore the
@@ -181,12 +188,64 @@ sudo systemctl start checklist-bot
 The `rm` removes SQLite's leftover journal files, which would otherwise be applied to the
 restored database.
 
-## 7. Security notes
+## 7. Failure alerts
+
+When the bot or a backup fails, the bot messages you on Telegram, with the failure and the
+last lines of its log. `OnFailure=` in both units starts `checklist-bot-alert@.service`,
+which runs `deploy/alert.sh`. That is plain `sh` and `curl`, not the bot's Python, so it
+still works when a broken deploy has broken the bot's environment.
+
+The first line says what happened: "exited with status 1", "was killed by signal KILL", or
+"failed before it started" when the migration step (`ExecStartPre`) failed. Then:
+
+- **"🚨 … was not restarted. It needs you."** The unit stopped for good: a configuration
+  error (exit status 78) or a failed backup. Sent every time.
+- **"⚠️ … is being restarted."** The bot crashed and systemd restarts it. systemd reports
+  each crash, so a bot stuck crashing (say, a migration that fails on every start) would
+  report every ten seconds. The alert is therefore sent once, then every 30 minutes while
+  the bot keeps crashing. A crash after 10 minutes without one is new and reported at once.
+- If the bot stops for good while a "being restarted" alert is still being sent, systemd
+  starts no second alert, so the first one checks again and sends the 🚨 alert as well.
+
+**Turning it on.** Put the Telegram ID of the person to tell in `/etc/checklist-bot/env`.
+It must be a person, not a group: the log lines can show other people's lists. That person
+must have pressed Start in the bot. The bot already stores the IDs of everyone who used it:
+
+```bash
+sudo -u checklist-bot sqlite3 -readonly /var/lib/checklist-bot/checklist_bot.db \
+    "select telegram_id, username, first_name from users;"
+sudo nano /etc/checklist-bot/env        # ALERT_CHAT_ID=<that number>
+```
+
+The alert reads the file each time it runs, so nothing needs restarting. An empty
+`ALERT_CHAT_ID` turns alerts off.
+
+**Trying it.** Kill the bot. systemd restarts it within ten seconds, and the "is being
+restarted" alert should arrive:
+
+```bash
+sudo systemctl kill --signal=SIGKILL checklist-bot
+journalctl -u 'checklist-bot-alert@*' -n 5     # what the alert did
+```
+
+**What it cannot report:**
+- **The VM itself down.** Nothing on it runs, so nothing can tell you.
+- **Telegram unreachable from the VM.** Timeouts and Telegram's server errors are retried
+  3 times, then the alert is given up and logged. The next failure tries again.
+- **A problem with the bot token.** The alert is sent with the same token, so a revoked
+  token cannot be reported (you would have revoked it yourself). A token revoked while the
+  bot runs does not even count as a failure (§9).
+
+## 8. Security notes
 
 - The bot token exists only in `/etc/checklist-bot/env`, readable by root alone, and in the
-  bot's environment (the backup job runs without it). It is never in the repository, and
-  the bot never logs it. On a configuration error the bot names the setting, never its
-  value.
+  environment of the bot and of the failure alert (the backup job runs without it). It is
+  never in the repository, and neither the bot nor the alert logs it or puts it on a
+  command line. On a configuration error the bot names the setting, never its value.
+- The failure alert runs as the bot's user, with read access to the system journal added
+  (the `systemd-journal` group). The bot cannot take over the alert's process to use that
+  access: its system call filter blocks `ptrace`, and Ubuntu's default
+  `kernel.yama.ptrace_scope=1` blocks writing into another process's memory.
 - Whoever can push to `develop` decides what the server runs, as root for the systemd units
   `update.sh` installs. Protect `develop` and tags on GitHub (a ruleset that requires pull
   requests and blocks force pushes and deletion).
@@ -195,7 +254,7 @@ restored database.
 - Ubuntu installs security updates automatically (`unattended-upgrades`). Reboot when
   `/var/run/reboot-required` exists; the bot starts again on its own.
 
-## 8. Troubleshooting
+## 9. Troubleshooting
 
 | Symptom | Cause and fix |
 |---------|---------------|
@@ -206,8 +265,9 @@ restored database.
 | `update.sh` stops at the backup | Nothing was changed. `journalctl -u checklist-bot-backup` says why; fix it and run `update.sh` again. |
 | `update.sh` says `uv: not found` | Open a new SSH session after installing uv, or run `source "$HOME/.local/bin/env"`. |
 | `update.sh` says to run it as the admin user | Run it without `sudo`; it calls `sudo` itself where needed. |
+| A failure sent no alert | `journalctl -u 'checklist-bot-alert@*'` says why: `ALERT_CHAT_ID` not set, Telegram unreachable, or "chat not found" (that person never pressed Start in the bot). |
 
-## 9. Why systemd and not Docker
+## 10. Why systemd and not Docker
 
 The bot is one process with one SQLite file. systemd already restarts it, starts it at boot,
 collects its logs and sandboxes it, so a container adds an image build and a daemon without

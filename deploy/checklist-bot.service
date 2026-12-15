@@ -6,6 +6,8 @@ Description=Checklist Telegram bot
 Documentation=file:/opt/checklist-bot/docs/DEPLOYMENT.md
 Wants=network-online.target
 After=network-online.target
+# Tell the admin on Telegram, on every failure, including those followed by a restart.
+OnFailure=checklist-bot-alert@%n.service
 
 [Service]
 Type=exec
