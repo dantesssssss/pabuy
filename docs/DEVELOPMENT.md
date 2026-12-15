@@ -124,8 +124,10 @@ Full pre-commit check:
 uv run ruff check . && uv run ruff format --check . && uv run mypy && uv run pytest
 ```
 
-CI (`.github/workflows/ci.yml`) runs the same checks on every pull request and every push to
-`develop`, and again before each deploy.
+CI (`.github/workflows/ci.yml`) runs the same checks on GitHub before each deploy, as the
+first job of the Deploy workflow. For now it does not run on pull requests or pushes, so
+run the checks above before you open a pull request: a change that fails them is otherwise
+found only when you deploy it.
 
 Generated Alembic revisions are excluded from mypy. Ruff still lints and formats them; the
 Alembic post-write hooks do that automatically.

@@ -1,21 +1,13 @@
-# The checks CLAUDE.md asks for before every pull request, on GitHub: on each pull request, each
-# push to develop, and before each deploy (deploy.yml calls this workflow).
+# The checks CLAUDE.md asks for before every pull request, on GitHub before each deploy:
+# deploy.yml calls this workflow. For now that is the only place they run, not on pull
+# requests or pushes; to check those again, add `pull_request:` and `push:` under `on:`.
 name: CI
 
 on:
-  pull_request:
-  push:
-    branches: [develop]
   workflow_call:
 
 permissions:
   contents: read
-
-# A newer push to a pull request replaces its older run. The workflow's name is part of the
-# group, so a deploy's checks never wait for, or cancel, a run of CI itself.
-concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   checks:
