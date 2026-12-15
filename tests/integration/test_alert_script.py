@@ -1,11 +1,12 @@
 """deploy/alert.sh, run as systemd runs it, with fake systemctl, journalctl and curl on PATH."""
 
-import itertools
 import os
 import subprocess
 from pathlib import Path
 
 import pytest
+
+import shell_fakes
 
 SCRIPT = Path(__file__).resolve().parents[2] / "deploy" / "alert.sh"
 TOKEN = "123456:secret-token"
@@ -27,28 +28,6 @@ for arg in "$@"; do
 done
 printf '%s\\n' "$FAKE_LOG" | tail -n "$lines"
 """
-FAKE_CURL = """#!/bin/sh
-# Records one call in its own numbered directory: the arguments, NUL-separated, the config
-# from stdin, and the message file, copied because alert.sh deletes it.
-mkdir -p "$FAKE_CALLS"
-call="$FAKE_CALLS/$(ls "$FAKE_CALLS" | wc -l | tr -d ' ')"
-mkdir "$call"
-for arg in "$@"; do
-    printf '%s\\0' "$arg"
-    case "$arg" in text@*) cp "${arg#text@}" "$call/text" ;; esac
-done > "$call/args"
-cat > "$call/config"
-if [ -n "${FAKE_STOPS_WHILE_SENDING:-}" ]; then
-    # The unit fails again while the alert is being sent, and is not restarted this time.
-    echo failed > "$FAKE_UNIT/ActiveState"
-    echo 78 > "$FAKE_UNIT/ExecMainStatus"
-fi
-if [ -n "${FAKE_CURL_FAILS:-}" ]; then
-    printf '{"ok":false,"description":"Bad Request: chat not found"}'
-    exit 22
-fi
-printf '{"ok":true}'
-"""
 
 
 class Server:
@@ -57,16 +36,13 @@ class Server:
     def __init__(self, root: Path) -> None:
         self.bin, self.unit, self.calls = root / "bin", root / "unit", root / "calls"
         self.state = root / "state"
-        self.bin.mkdir()
         self.unit.mkdir()
-        for name, body in (
-            ("systemctl", FAKE_SYSTEMCTL),
-            ("journalctl", FAKE_JOURNALCTL),
-            ("curl", FAKE_CURL),
-        ):
-            path = self.bin / name
-            path.write_text(body)
-            path.chmod(0o755)
+        shell_fakes.install(
+            self.bin,
+            systemctl=FAKE_SYSTEMCTL,
+            journalctl=FAKE_JOURNALCTL,
+            curl=shell_fakes.FAKE_CURL,
+        )
         self.env = {
             "PATH": f"{self.bin}{os.pathsep}{os.environ['PATH']}",
             "BOT_TOKEN": TOKEN,
@@ -106,29 +82,7 @@ class Server:
             os.utime(path, (then, then))
 
     def sent(self) -> list[dict[str, str]]:
-        """Each curl call: its config (from stdin), its arguments, and the form fields."""
-        if not self.calls.exists():
-            return []
-        calls = []
-        for call in sorted(self.calls.iterdir(), key=lambda path: int(path.name)):
-            args = (call / "args").read_text().split("\0")[:-1]
-            fields = dict(
-                _field(call, arg)
-                for previous, arg in itertools.pairwise(args)
-                if previous == "--data-urlencode"
-            )
-            calls.append(
-                fields | {"config": (call / "config").read_text(), "args": "\n".join(args)}
-            )
-        return calls
-
-
-def _field(call: Path, arg: str) -> tuple[str, str]:
-    """A form field as curl sends it, from `name=value` or `name@file` (copied by the fake)."""
-    if arg.startswith("text@"):
-        return "text", (call / "text").read_text()
-    name, value = arg.split("=", 1)  # raw: curl encodes it
-    return name, value
+        return shell_fakes.telegram_messages(self.calls)
 
 
 @pytest.fixture
@@ -209,7 +163,11 @@ def test_a_bot_that_stops_for_good_while_a_crash_is_reported_is_reported_too(
 ) -> None:
     server.crashing()
 
-    server.alert(FAKE_STOPS_WHILE_SENDING="yes")
+    # It fails again while the alert is being sent, and is not restarted this time.
+    server.alert(
+        FAKE_WHILE_SENDING='echo failed > "$FAKE_UNIT/ActiveState"; '
+        'echo 78 > "$FAKE_UNIT/ExecMainStatus"'
+    )
 
     restarting, stopped = server.sent()
     assert "is being restarted" in restarting["text"]
@@ -226,6 +184,16 @@ def test_an_alert_that_could_not_be_sent_is_tried_at_the_next_failure(server: Se
     assert "chat not found" in failed.stderr
     assert retried.returncode == 0
     assert len(server.sent()) == 2
+
+
+def test_alerts_turned_on_during_a_crash_loop_report_the_next_crash(server: Server) -> None:
+    server.crashing()
+    server.alert(ALERT_CHAT_ID="")
+    server.alert(ALERT_CHAT_ID="")
+
+    server.alert()
+
+    assert len(server.sent()) == 1
 
 
 def test_without_a_chat_id_alerts_are_off(server: Server) -> None:

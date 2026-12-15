@@ -1,0 +1,41 @@
+# Deploys to the server: press "Run workflow" on the Actions tab (it deploys the branch or tag
+# chosen under "Use workflow from"), or push a tag that starts with v. The checks run first;
+# then a GitHub deployment asks for that commit, and the server, which checks every 90
+# seconds, deploys it (deploy/auto-deploy.sh). GitHub never connects to the server.
+# See docs/DEPLOYMENT.md §4.
+name: Deploy
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+# One deploy at a time, none cancelled halfway; a newer request replaces one still waiting.
+concurrency:
+  group: deploy
+  cancel-in-progress: false
+
+jobs:
+  checks:
+    uses: ./.github/workflows/ci.yml
+
+  request:
+    name: Ask the server to deploy ${{ github.ref_name }}
+    needs: checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    # A deployment, not a pushed branch: GitHub refuses to let this job's token move a branch
+    # or tag across a change to .github/workflows/, and it needs no write access to the code.
+    permissions:
+      deployments: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/deployments" --silent \
+            -f ref="$GITHUB_SHA" -f task=deploy:server -f environment=production \
+            -f description="$GITHUB_REF_NAME" -F auto_merge=false -F 'required_contexts[]'
+          echo "Asked the server to deploy $GITHUB_REF_NAME ($GITHUB_SHA). It does so within two minutes and says so on Telegram." >> "$GITHUB_STEP_SUMMARY"

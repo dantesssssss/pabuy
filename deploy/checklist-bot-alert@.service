@@ -1,5 +1,5 @@
-# Tells the admin on Telegram that %i failed. Not started by hand: the bot's and the backup's
-# units start it through OnFailure=. See docs/DEPLOYMENT.md §7.
+# Tells the admin on Telegram that %i failed. Not started by hand: the bot's, the backup's and
+# the deploy job's units start it through OnFailure=. See docs/DEPLOYMENT.md §7.
 
 [Unit]
 Description=Telegram alert: %i failed

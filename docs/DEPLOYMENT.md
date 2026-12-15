@@ -1,20 +1,22 @@
 # Deployment
 
 How to run the bot on a Linux server: a systemd service on an Azure virtual machine, deployed
-from a git checkout with uv. Written for **Ubuntu Server 24.04 LTS**. uv downloads the
-bot's Python 3.12 itself, so the system's Python does not matter.
+from a git checkout with uv, at the press of a button on GitHub. Written for **Ubuntu Server
+24.04 LTS**. uv downloads the bot's Python 3.12 itself; the system's `python3`, which Ubuntu
+Server always has, only reads GitHub's answers for deploys from GitHub.
 
 ## 1. What runs where
 
 | What | Where | Owner |
 |------|-------|-------|
-| Code, a git checkout of `develop`, and its `.venv` | `/opt/checklist-bot` | your admin user |
+| Code, a git checkout of the deployed version, and its `.venv` | `/opt/checklist-bot` | your admin user |
 | Python 3.12, downloaded by uv | `/opt/checklist-bot-python` | your admin user |
 | Configuration, with the bot token | `/etc/checklist-bot/env` (mode `600`) | root |
 | The SQLite database | `/var/lib/checklist-bot/checklist_bot.db` | `checklist-bot` |
 | Backups, daily and before every deploy | `/var/lib/checklist-bot/backups/` | `checklist-bot` |
-| The service, the backup job and its timer, the failure alert | `deploy/*.service`, `deploy/*.timer`, installed into `/etc/systemd/system` | root |
+| The service, the backup and deploy jobs and their timers, the failure alert | `deploy/*.service`, `deploy/*.timer`, installed into `/etc/systemd/system` | root |
 | When the bot last crashed, and when that was reported | `/var/lib/checklist-bot-alert/` | `checklist-bot` |
+| The GitHub repository to deploy from (its ID), and the last deploy request handled | `/var/lib/checklist-bot-deploy/` | your admin user |
 | Logs | the systemd journal: `journalctl -u checklist-bot` | |
 
 The bot runs as `checklist-bot`, a system user that cannot log in. systemd starts it at boot,
@@ -29,14 +31,15 @@ malformed setting and a token Telegram rejects at startup. Any other failure is 
 every 10 seconds, including a wrong `DATABASE_URL`, which makes the migration step fail
 (§9). Either way, the bot messages you on Telegram (§7).
 
-No port needs to be open for the bot: long polling only makes outgoing HTTPS requests to
-`api.telegram.org`.
+No port needs to be open: long polling only makes outgoing HTTPS requests to
+`api.telegram.org`, and deploys are fetched from GitHub, never pushed to the server (§4).
 
 ## 2. Before you start
 
 - **The VM.** Ubuntu Server 24.04 LTS. A B2-size VM is ample: the bot is one process with
   a small SQLite file. You need SSH access as the admin user you chose when creating it
-  (`azureuser` below; use yours).
+  (`azureuser` below; use yours). Deploys from GitHub need that user to have `sudo` without
+  a password, which Azure sets up for a VM created with an SSH key.
 - **Inbound rules.** In the VM's network security group, allow SSH (port 22) only from your
   own IP address, and nothing else.
 - **Auto-shutdown.** VMs created from some templates shut down every evening. Check the VM's
@@ -69,8 +72,10 @@ Run these on the VM (`ssh azureuser@<vm-public-ip>`), as your admin user.
    ```bash
    sudo useradd --system --user-group --no-create-home --shell /usr/sbin/nologin checklist-bot
    sudo install -d -o "$USER" -g "$USER" /opt/checklist-bot /opt/checklist-bot-python
-   git clone <repository-url> /opt/checklist-bot
+   git clone https://github.com/<owner>/<repository>.git /opt/checklist-bot
    ```
+
+   Use the `https://github.com/` URL: deploys from GitHub need it.
 
 4. **The configuration.** Copy the template, then replace the placeholder token with the
    real one from @BotFather. Use an editor, not `echo`, so the token stays out of your shell
@@ -101,7 +106,7 @@ Run these on the VM (`ssh azureuser@<vm-public-ip>`), as your admin user.
    ```
 
 6. **The first deploy.** This installs the dependencies and the systemd units, enables them
-   at boot, and starts the bot:
+   at boot, and starts the bot and the timers for backups and deploys from GitHub:
 
    ```bash
    /opt/checklist-bot/deploy/update.sh
@@ -118,27 +123,57 @@ Run these on the VM (`ssh azureuser@<vm-public-ip>`), as your admin user.
 
 ## 4. Deploying a new version
 
-Merge the change into `develop`, then:
+**From GitHub, the usual way.** Open the repository's **Actions** tab, choose **Deploy**, and
+press **Run workflow**. Under *Use workflow from* pick what to deploy, normally `develop`, or
+a tag. Pushing a tag that starts with `v` deploys that tag too:
 
 ```bash
-ssh azureuser@<vm-public-ip> /opt/checklist-bot/deploy/update.sh
+git tag v1.2.0 && git push origin v1.2.0
+```
+
+The Deploy workflow (`.github/workflows/deploy.yml`) runs the checks first: ruff, mypy and
+pytest, the same CI that runs on every pull request. If they pass, it creates a GitHub
+*deployment* of that commit, a request listed under **Deployments** on the repository's page.
+On the server, `checklist-bot-deploy.timer` asks GitHub every 90 seconds for the newest one.
+When there is a new one, `deploy/auto-deploy.sh` runs `update.sh` for its commit and the bot
+messages you "✅ Deployed on <server>: <commit>". A failed deploy sends the usual alert (§7)
+with `update.sh`'s output. GitHub never connects to the server and stores no key or address
+for it.
+
+- Each request is deployed once, and only if it is newer than the last one handled. A
+  failed one is not retried at every check: fix the cause, then press **Deploy** again.
+- A new server starts with the requests made after its first deploy, so it never replaces
+  what you deployed by hand with an older release. At that first check it also notes the
+  repository's ID, and from then on follows that repository even if its name changes.
+- Only a deploy that starts and fails sends an alert. A problem before one starts, such as
+  GitHub out of reach, is logged and the next check tries again (§9).
+- A version you deploy by hand stays until you press **Deploy** next.
+- One deploy runs at a time: `update.sh` waits for one already running.
+
+**By hand, on the server:**
+
+```bash
+ssh azureuser@<vm-public-ip> /opt/checklist-bot/deploy/update.sh            # latest develop
+ssh azureuser@<vm-public-ip> /opt/checklist-bot/deploy/update.sh <commit>   # that version
+ssh azureuser@<vm-public-ip> /opt/checklist-bot/deploy/update.sh HEAD       # again
 ```
 
 `update.sh` backs up the database first; if that fails, it stops with nothing changed. It
-then checks out the latest `develop`, installs exactly what `uv.lock` pins, reinstalls the
+then checks out the version, installs exactly what `uv.lock` pins, reinstalls the
 systemd units, and restarts the bot. The restart runs the migrations, waits for updates
 being handled and pending change notices (about ten seconds at most), then starts the new
 version. If a later step fails, the script says so and prints the command that goes back.
 
-The shell reads `update.sh` before the checkout, so a deploy runs the steps of the version
-already on the server. When a change edits `update.sh` itself, run it a second time to apply
-the new steps. The units it installs are whatever `deploy/` holds, so a new unit needs no
-second run.
+The shell reads `update.sh` before the checkout, so a deploy, from GitHub too, runs the
+steps of the version already on the server. When a change edits `update.sh` itself, run
+`update.sh HEAD` by hand afterwards: it deploys the same version again, with the new steps. The units it installs are whatever
+`deploy/` holds, so a new unit needs no second run.
 
-**Rolling back.** `update.sh <commit-or-tag>` deploys that version instead. If the version
+**Rolling back.** Run **Deploy** from an older tag: *Use workflow from* lists the tags. By
+hand, `update.sh <commit-or-tag>` does the same. If the version
 you are leaving ran a migration, the older code may not understand the database. Restore the
-backup `update.sh` took just before that deploy (§6). Versions older than `deploy/` cannot be
-deployed this way.
+backup `update.sh` took just before that deploy (§6). GitHub can only deploy versions that
+contain the Deploy workflow, and `update.sh` only versions that contain `deploy/`.
 
 ## 5. Everyday commands
 
@@ -146,6 +181,7 @@ deployed this way.
 systemctl status checklist-bot                    # running? since when?
 journalctl -u checklist-bot -f                    # follow the log
 journalctl -u checklist-bot --since today         # today's log
+journalctl -u checklist-bot-deploy -n 30          # the last deploys from GitHub
 sudo systemctl restart checklist-bot              # restart, e.g. after changing the configuration
 sudo nano /etc/checklist-bot/env                  # change a setting (restart afterwards)
 systemctl list-timers checklist-bot-backup.timer  # when the next backup runs
@@ -190,16 +226,16 @@ restored database.
 
 ## 7. Failure alerts
 
-When the bot or a backup fails, the bot messages you on Telegram, with the failure and the
-last lines of its log. `OnFailure=` in both units starts `checklist-bot-alert@.service`,
-which runs `deploy/alert.sh`. That is plain `sh` and `curl`, not the bot's Python, so it
+When the bot, a backup or a deploy from GitHub fails, the bot messages you on Telegram, with
+the failure and the last lines of its log. `OnFailure=` in those units starts
+`checklist-bot-alert@.service`, which runs `deploy/alert.sh`. That is plain `sh` and `curl`, not the bot's Python, so it
 still works when a broken deploy has broken the bot's environment.
 
 The first line says what happened: "exited with status 1", "was killed by signal KILL", or
 "failed before it started" when the migration step (`ExecStartPre`) failed. Then:
 
 - **"🚨 … was not restarted. It needs you."** The unit stopped for good: a configuration
-  error (exit status 78) or a failed backup. Sent every time.
+  error (exit status 78), a failed backup or a failed deploy. Sent every time.
 - **"⚠️ … is being restarted."** The bot crashed and systemd restarts it. systemd reports
   each crash, so a bot stuck crashing (say, a migration that fails on every start) would
   report every ten seconds. The alert is therefore sent once, then every 30 minutes while
@@ -239,16 +275,28 @@ journalctl -u 'checklist-bot-alert@*' -n 5     # what the alert did
 ## 8. Security notes
 
 - The bot token exists only in `/etc/checklist-bot/env`, readable by root alone, and in the
-  environment of the bot and of the failure alert (the backup job runs without it). It is
-  never in the repository, and neither the bot nor the alert logs it or puts it on a
-  command line. On a configuration error the bot names the setting, never its value.
+  environment of the bot, the failure alert and the deploy job, which says "✅ Deployed"
+  with it (the backup job and `update.sh` run without it). It is never in the repository,
+  and nothing logs it or puts it on a command line. On a configuration error the bot names the setting, never its value.
 - The failure alert runs as the bot's user, with read access to the system journal added
   (the `systemd-journal` group). The bot cannot take over the alert's process to use that
   access: its system call filter blocks `ptrace`, and Ubuntu's default
   `kernel.yama.ptrace_scope=1` blocks writing into another process's memory.
-- Whoever can push to `develop` decides what the server runs, as root for the systemd units
-  `update.sh` installs. Protect `develop` and tags on GitHub (a ruleset that requires pull
-  requests and blocks force pushes and deletion).
+- Whoever can write to the repository decides what the server runs, within two minutes and
+  without you: by running Deploy, pushing a `v` tag, or creating a deployment through
+  GitHub's API. The code runs as root for the systemd units `update.sh` installs. Keep write
+  access to yourself, and protect `develop` and tags with a GitHub ruleset that requires
+  pull requests and blocks force pushes and deletion.
+- GitHub cannot reach the server: it stores no SSH key or server address, and the server
+  fetches what to deploy. The workflows can only read the repository; the job that asks for
+  a deploy may also create deployments. The server deploys only the Deploy workflow's own
+  requests (task `deploy:server`), not deployments another job makes, such as one in a pull
+  request from a fork, and only commits it can fetch from the repository. It follows the
+  repository by its ID, not its name, which could pass to someone else if the account were
+  renamed or deleted. The workflows use actions pinned to a commit, which a moved tag cannot
+  change.
+- The deploy job runs as your admin user, without a sandbox, because `update.sh` needs
+  `sudo`, as when you deploy by hand.
 - The VM accepts SSH from your IP only, with the key Azure set up. The bot needs no
   inbound ports.
 - Ubuntu installs security updates automatically (`unattended-upgrades`). Reboot when
@@ -263,6 +311,7 @@ journalctl -u 'checklist-bot-alert@*' -n 5     # what the alert did
 | The start fails in `ExecStartPre` (`alembic`), retried every 10 seconds | A migration failed, or `DATABASE_URL` is wrong (it must be an absolute path in `/var/lib/checklist-bot`). Fix the setting, or roll back (§4) and restore the pre-deploy backup if needed (§6). |
 | The log repeats `TelegramUnauthorizedError` while the service stays `active` | The token was revoked while the bot ran. Put the new token in `/etc/checklist-bot/env` and restart. |
 | `update.sh` stops at the backup | Nothing was changed. `journalctl -u checklist-bot-backup` says why; fix it and run `update.sh` again. |
+| You ran Deploy, but no "✅ Deployed" arrived | The Actions run shows whether the checks failed; then nothing was asked for. Otherwise `journalctl -u checklist-bot-deploy` on the server says why: GitHub out of reach (asked again at every check), or "Running as root" when `update.sh` has not set the deploy job's user yet (run `update.sh HEAD`). A failed deploy sends an alert instead. |
 | `update.sh` says `uv: not found` | Open a new SSH session after installing uv, or run `source "$HOME/.local/bin/env"`. |
 | `update.sh` says to run it as the admin user | Run it without `sudo`; it calls `sudo` itself where needed. |
 | A failure sent no alert | `journalctl -u 'checklist-bot-alert@*'` says why: `ALERT_CHAT_ID` not set, Telegram unreachable, or "chat not found" (that person never pressed Start in the bot). |

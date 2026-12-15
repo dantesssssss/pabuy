@@ -1,0 +1,27 @@
+# Deploys what GitHub's Deploy workflow asked for. Started every 90 seconds by
+# checklist-bot-deploy.timer. See docs/DEPLOYMENT.md §4.
+
+[Unit]
+Description=Deploy the checklist bot when GitHub's Deploy workflow asks
+Documentation=file:/opt/checklist-bot/docs/DEPLOYMENT.md
+Wants=network-online.target
+After=network-online.target
+# Tell the admin on Telegram when a deploy fails.
+OnFailure=checklist-bot-alert@%n.service
+# Skipped, not failed, on a version from before deploys from GitHub, e.g. after a rollback.
+ConditionPathIsExecutable=/opt/checklist-bot/deploy/auto-deploy.sh
+
+[Service]
+Type=oneshot
+# User= is the admin user who owns /opt/checklist-bot, set by update.sh in
+# checklist-bot-deploy.service.d/admin.conf: only the server knows that name.
+# BOT_TOKEN and ALERT_CHAT_ID, to say on Telegram that a deploy is done.
+EnvironmentFile=/etc/checklist-bot/env
+# /var/lib/checklist-bot-deploy: the last GitHub deployment handled.
+StateDirectory=checklist-bot-deploy
+StateDirectoryMode=0700
+ExecStart=/opt/checklist-bot/deploy/auto-deploy.sh
+# update.sh waits up to 10 minutes for another deploy to finish, then does its own.
+TimeoutStartSec=30min
+# No sandbox: update.sh uses sudo to install units and restart the bot, as the admin does.
+PrivateTmp=yes

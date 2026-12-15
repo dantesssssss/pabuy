@@ -97,9 +97,10 @@ The open list is remembered in memory, so after a restart open it again with `/l
 
 The bot runs on a Linux server as a systemd service, deployed from a git checkout with uv:
 no Docker, no open ports. [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) covers the first-time
-setup on an Azure VM with Ubuntu 24.04, deploying and rolling back with
-`deploy/update.sh`, logs, the daily database backups, and the Telegram alert the bot sends
-you when it or a backup fails. The files it installs are in `deploy/`.
+setup on an Azure VM with Ubuntu 24.04, deploying with the Deploy button on GitHub or a `v`
+tag (or `deploy/update.sh` by hand), rolling back, logs, the daily database backups, and the
+Telegram alert the bot sends you when it, a backup or a deploy fails. The files it installs
+are in `deploy/`; the GitHub workflows are in `.github/workflows/`.
 
 ## Development commands
 
@@ -135,7 +136,8 @@ uv run alembic upgrade head      # apply migrations
 | Running on a Linux server: systemd service, deploy script, daily backups | Done |
 | Telegram alert to the admin when the bot or a backup fails | Done |
 | Docker                                                   | Not planned     |
-| CI                                                       | Not yet         |
+| CI on GitHub: ruff, mypy and pytest on every pull request | Done |
+| Deploy from GitHub with a button or a `v` tag, after CI passes | Done |
 
 ## Documentation
 

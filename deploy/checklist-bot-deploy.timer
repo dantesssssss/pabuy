@@ -1,0 +1,17 @@
+# Asks GitHub every 90 seconds whether the Deploy workflow asked for a deploy.
+# See docs/DEPLOYMENT.md §4.
+
+[Unit]
+Description=Check GitHub for a version to deploy
+Documentation=file:/opt/checklist-bot/docs/DEPLOYMENT.md
+
+[Timer]
+# Right after the timer starts, then 90 seconds after each check ends: never two at once,
+# and 40 questions an hour, within the 60 GitHub answers without a login. The first check
+# comes at once so that it does not take a Deploy pressed just after setup for an old one.
+OnActiveSec=5s
+OnUnitInactiveSec=90s
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target
