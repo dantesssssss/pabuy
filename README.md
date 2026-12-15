@@ -138,7 +138,7 @@ uv run alembic upgrade head      # apply migrations
 | Running on a Linux server: systemd service, deploy script, daily backups | Done |
 | Telegram alert to the admin when the bot or a backup fails | Done |
 | Docker                                                   | Not planned     |
-| CI on GitHub: ruff, mypy and pytest on every pull request | Done |
+| CI on GitHub: ruff, mypy and pytest before every deploy (not on pull requests for now) | Done |
 | Deploy from GitHub with a button or a `v` tag, after CI passes | Done |
 
 ## Documentation

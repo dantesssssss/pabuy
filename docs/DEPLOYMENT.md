@@ -132,7 +132,8 @@ git tag v1.2.0 && git push origin v1.2.0
 ```
 
 The Deploy workflow (`.github/workflows/deploy.yml`) runs the checks first: ruff, mypy and
-pytest, the same CI that runs on every pull request. If they pass, it creates a GitHub
+pytest (`.github/workflows/ci.yml`, which for now runs only here, not on pull requests). If
+they pass, it creates a GitHub
 *deployment* of that commit, a request listed under **Deployments** on the repository's page.
 On the server, `checklist-bot-deploy.timer` asks GitHub every 90 seconds for the newest one.
 When there is a new one, `deploy/auto-deploy.sh` runs `update.sh` for its commit and the bot
