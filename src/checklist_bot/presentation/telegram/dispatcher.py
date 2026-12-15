@@ -5,6 +5,7 @@ from aiogram.fsm.storage.memory import SimpleEventIsolation
 from aiogram.types import BotCommand, BotCommandScopeAllPrivateChats
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from checklist_bot.presentation.telegram.digests import ChangeDigests
 from checklist_bot.presentation.telegram.handlers import (
     errors,
     invitations,
@@ -23,14 +24,30 @@ BOT_COMMANDS = [
 ]
 
 
-def create_dispatcher(*, session_factory: async_sessionmaker[AsyncSession]) -> Dispatcher:
+# How long pending change digests may take to go out when the bot stops.
+SHUTDOWN_GRACE_SECONDS = 5.0
+
+
+def create_dispatcher(
+    *,
+    session_factory: async_sessionmaker[AsyncSession],
+    change_digests: ChangeDigests | None = None,
+) -> Dispatcher:
     """Create the dispatcher with its middlewares and routers.
 
     ``SimpleEventIsolation`` handles updates from the same user in the same chat one at a
     time, so a double tap or a repeated ``/start`` cannot race. Its lock is taken by aiogram's
     built-in middlewares, which run before the ones registered here.
     """
-    dispatcher = Dispatcher(events_isolation=SimpleEventIsolation())
+    # Workflow data: aiogram passes `change_digests` to every handler that asks for it.
+    digests = change_digests or ChangeDigests()
+    dispatcher = Dispatcher(events_isolation=SimpleEventIsolation(), change_digests=digests)
+
+    async def deliver_pending_digests() -> None:
+        # Runs before aiogram closes the bot's HTTP session.
+        await digests.flush(grace=SHUTDOWN_GRACE_SECONDS)
+
+    dispatcher.shutdown.register(deliver_pending_digests)
 
     # Update-level middlewares run before event-level ones, so the session exists before the
     # user is registered. Users are registered only from their own messages and button taps:

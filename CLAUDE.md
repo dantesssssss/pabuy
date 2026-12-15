@@ -22,9 +22,10 @@ Standing instructions for Claude Code in this repository.
   design, never the test, when it fails.
 - Business rules (permissions, completion, invitation validity) live in domain entities and
   application services. Handlers only parse input, call a service and render the result.
-- Pass dependencies through constructors and aiogram middleware data. New services are
-  constructed in `DatabaseMiddleware`. Do not add a DI container, global state or
-  module-level singletons beyond `get_settings()`.
+- Pass dependencies through constructors, aiogram middleware data and, for state that lives
+  as long as the dispatcher (`ChangeDigests`), dispatcher workflow data set in
+  `create_dispatcher()`. New services are constructed in `DatabaseMiddleware`. Do not add a
+  DI container, global state or module-level singletons beyond `get_settings()`.
 - Handler modules expose `create_router()`; never define a module-level router.
 - Services that change data call `UnitOfWork.commit()` once their changes are complete,
   before returning. Handlers and repositories never commit, and Telegram calls never happen

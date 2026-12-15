@@ -5,8 +5,8 @@ tickable items, shared between people through Telegram invitation links. It is b
 people first, with room for more users later.
 
 > **Status: early development.** Lists work and can be shared: create to-do and shopping
-> lists, add and tick off items, and invite someone with a one-time link. Members do not yet
-> see each other's ticks live; they see them when they reopen the list. See
+> lists, add and tick off items, and invite someone with a one-time link. Members are told
+> what the others changed, in one message per person and trip. See
 > [Implementation status](#implementation-status).
 
 ## Technology stack
@@ -83,6 +83,10 @@ In a private chat with the bot:
 - **👥 Members** shows who is in a list. The owner taps **🔗 Invite someone** and forwards
   the link the bot sends: it works once and expires in 24 hours. Whoever opens it is asked
   to join, and becomes an editor. The owner can remove members; editors can leave.
+- When someone changes a shared list, the other members get one message saying what
+  changed ("✏️ @anna changed 🛒 Groceries: ☑ ticked off Milk …"). While that person keeps
+  going, the same message is updated instead of sending new ones, so a shopping trip makes
+  one notification.
 
 Both people must have started the bot. Opening the invitation link takes care of that.
 
@@ -117,7 +121,8 @@ uv run alembic upgrade head      # apply migrations
 | Users: registration on first contact, profile refresh, `/start` greeting | Done |
 | Lists and items (create, add, tick, remove, view, delete) | Done           |
 | Sharing: invitations, joining, members, leaving, renaming | Done           |
-| Live updates of other members' open lists                | Not started     |
+| Change notices for the other members of a shared list    | Done            |
+| Editing other members' open list messages in place       | Not planned yet |
 | Docker, CI                                               | Not planned yet |
 
 ## Documentation

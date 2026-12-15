@@ -30,6 +30,7 @@ src/checklist_bot/
 │       │   └── pending_input.py any button abandons a half-finished /newlist or rename
 │       ├── texts.py         message text, with user input escaped
 │       ├── messaging.py     edit_or_send; notify (best-effort notices to other members)
+│       ├── digests.py       ChangeDigests: one edited message per member, list and author
 │       └── active_list.py   the list plain text adds to (FSM data)
 ├── application/         use cases
 │   ├── interfaces/
@@ -173,9 +174,12 @@ Notes:
   message as a callback alert or a reply; other exceptions are logged and produce a generic
   "Something went wrong" (TELEGRAM_INTEGRATION.md §2).
 - **Notifying other members** happens after the commit, from the handler, with the users
-  a service returns in a `ListChange` (`messaging.notify`). It is best effort: a failed
-  notice is logged and never fails the acting user's request. Refreshing other members'
-  open lists will work the same way; see
+  a service returns in a `ListChange`, and so that a failed reply to the acting user
+  cannot cost the others their notice. Item changes and renames go through
+  `ChangeDigests.report`, called before the reply; it only records them and delivers in a
+  background task. Membership notices go through `messaging.notify`, in a `finally` after
+  the reply, so the acting user does not wait for them. Both are best effort: a failed
+  notice is logged and never fails the acting user's request. See
   [TELEGRAM_INTEGRATION.md](TELEGRAM_INTEGRATION.md) §7.
 
 ## 5. Dependency injection
@@ -190,8 +194,10 @@ The project uses no DI framework. Dependencies are passed in three ways:
    (`user_service`, `checklist_service`, `membership_service`), and `UserMiddleware` adds
    `current_user`. aiogram
    passes each value to a handler whose signature names it.
-3. **Workflow data** (keyword arguments to `Dispatcher(...)`) is available for process-wide
-   values but is not used at present.
+3. **Workflow data** (keyword arguments to `Dispatcher(...)`): `create_dispatcher()` passes
+   one `ChangeDigests`, which must outlive single updates because it remembers which message
+   to edit. It belongs to the dispatcher, not the module, so every test harness gets its
+   own.
 
 When a new service is added, `DatabaseMiddleware` constructs it next to `UserService`. If
 that list grows long, move the construction into a small `build_services(session)` function;
@@ -213,6 +219,7 @@ there is no need for a container.
 | A service that checks what it reads against a cap or a state locks the list first (`ChecklistRepository.lock`), then reads. | Members act at the same moment. Read first, and two requests can both see room for the last item or member, or both find an item unticked and the later one takes the credit (found in code review; `test_concurrency.py`). The lock is part of the repository protocol, not the unit of work, because on PostgreSQL it is a row lock on the list. |
 | Invitation tokens are stored as SHA-256 hashes; the Join button carries the token. | A leaked database cannot be used to join lists. Carrying the token (46 bytes) means accepting re-checks everything from scratch, with no state between the `/start` message and the tap. |
 | `RemoveMember` callbacks name the member by Telegram ID. | Two UUIDs do not fit in 64 bytes. The service resolves the ID and checks membership of that list, so a forged ID can only name a user who is not a member (→ "no longer a member"). |
+| Item changes reach other members as one edited message per member, list and author (`ChangeDigests`), kept in memory and delivered by background tasks. | The user chose notifications (option B) over editing members' open lists. Editing the digest instead of sending a message per tick keeps a shopping trip to one notification; keeping it in memory needs no table, and losing it on restart only means the next change starts a new message. Delivering in the background (found in code review) keeps the author's taps fast, gathers bursts into one edit, and lets a delivery wait out HTTP 429 instead of losing the last line. |
 | Services return who to notify (`ListChange.notify`); handlers send the notices. | Services stay free of Telegram, notices go out after the commit, and a user who blocked the bot cannot fail someone else's action. |
 | Read models (`ChecklistView`, `ChecklistSummary`) in `application/read_models.py`. | Screens need a list with its items, the actor's role and member names. One object, built by the service, keeps handlers from making several calls, and the overview's counts come from one aggregate query instead of loading every item. |
 | The active list (the one plain text adds to) lives in aiogram FSM memory. | It is a UI convenience, not data: losing it on restart costs one tap. Every action still checks membership in the database. See TELEGRAM_INTEGRATION.md §2. |

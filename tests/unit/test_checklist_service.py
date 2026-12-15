@@ -171,10 +171,10 @@ async def test_completion_is_recorded_and_bumps_the_list(h: Harness) -> None:
     [milk] = await h.items.for_list(list_id)
     h.tick()
 
-    returned = await h.service.set_item_completed(actor=anna, item_id=milk.id, completed=True)
+    change, item = await h.service.set_item_completed(actor=anna, item_id=milk.id, completed=True)
 
     [stored] = await h.items.for_list(list_id)
-    assert returned == list_id
+    assert (change.checklist.id, item.id, item.is_completed) == (list_id, milk.id, True)
     assert (stored.completed_by, stored.completed_at) == (anna.id, h.now)
     assert h.checklists.lists[list_id].updated_at == h.now
 
@@ -186,9 +186,12 @@ async def test_a_second_tick_keeps_the_first_ones_credit(h: Harness) -> None:
     [milk] = await h.items.for_list(list_id)
     await h.service.set_item_completed(actor=anna, item_id=milk.id, completed=True)
     h.now = START + timedelta(minutes=1)
+    commits = h.uow.commits
 
-    await h.service.set_item_completed(actor=boris, item_id=milk.id, completed=True)
+    change, _ = await h.service.set_item_completed(actor=boris, item_id=milk.id, completed=True)
 
+    assert change.notify == []  # nothing changed, so there is nothing to tell
+    assert h.uow.commits == commits + 1  # releases the list's lock
     [milk] = await h.items.for_list(list_id)
     assert (milk.completed_by, milk.completed_at, milk.updated_at) == (anna.id, START, START)
     assert h.checklists.lists[list_id].updated_at == START
@@ -214,7 +217,7 @@ async def test_remove_and_clear_completed(h: Harness) -> None:
     await h.service.set_item_completed(actor=anna, item_id=bread.id, completed=True)
 
     await h.service.remove_item(actor=anna, item_id=milk.id)
-    cleared = await h.service.clear_completed(actor=anna, list_id=list_id)
+    _, cleared = await h.service.clear_completed(actor=anna, list_id=list_id)
 
     assert cleared == 1
     assert [item.title for item in await h.items.for_list(list_id)] == ["Eggs"]
@@ -269,11 +272,60 @@ async def test_editors_work_with_items_and_rename(h: Harness) -> None:
     assert view.is_shared
 
 
-async def test_renaming_to_the_same_name_writes_nothing(h: Harness) -> None:
-    anna = h.user(1, "Anna")
+async def test_renaming_to_the_same_name_changes_nothing(h: Harness) -> None:
+    anna, boris = h.user(1, "Anna"), h.user(2, "Boris")
     list_id = await h.new_list(anna)
+    await h.checklists.add_member(ListMember.editor(list_id=list_id, user_id=boris.id, now=START))
+    h.tick()
     commits = h.uow.commits
 
-    await h.service.rename_list(actor=anna, list_id=list_id, name="Groceries ")
+    change, previous_name = await h.service.rename_list(
+        actor=anna, list_id=list_id, name="Groceries "
+    )
 
-    assert h.uow.commits == commits
+    assert (change.notify, previous_name) == ([], "Groceries")
+    assert h.uow.commits == commits + 1  # releases the list's lock
+    assert h.checklists.lists[list_id].updated_at == START
+
+
+async def test_changes_are_reported_to_the_other_members(h: Harness) -> None:
+    anna, boris, carol = h.user(1, "Anna"), h.user(2, "Boris"), h.user(3, "Carol")
+    list_id = await h.new_list(anna, "Milk", "Jam")
+    for guest in (boris, carol):
+        await h.checklists.add_member(
+            ListMember.editor(list_id=list_id, user_id=guest.id, now=START)
+        )
+    milk, jam = await h.items.for_list(list_id)
+
+    added, items = await h.service.add_items(actor=boris, list_id=list_id, titles=["Eggs"])
+    ticked, _ = await h.service.set_item_completed(actor=boris, item_id=milk.id, completed=True)
+    removed, gone = await h.service.remove_item(actor=boris, item_id=jam.id)
+    cleared, _ = await h.service.clear_completed(actor=boris, list_id=list_id)
+    renamed, previous_name = await h.service.rename_list(
+        actor=boris, list_id=list_id, name="Pantry"
+    )
+
+    for change in (added, ticked, removed, cleared, renamed):
+        assert {user.id for user in change.notify} == {anna.id, carol.id}
+    assert ([item.title for item in items], gone.title) == (["Eggs"], "Jam")
+    assert (renamed.checklist.name, previous_name) == ("Pantry", "Groceries")
+
+
+async def test_changes_to_a_list_of_ones_own_tell_no_one(h: Harness) -> None:
+    anna = h.user(1, "Anna")
+    list_id = await h.new_list(anna, "Milk")
+    [milk] = await h.items.for_list(list_id)
+
+    change, _ = await h.service.set_item_completed(actor=anna, item_id=milk.id, completed=True)
+
+    assert change.notify == []
+
+
+async def test_clearing_when_nothing_is_done_tells_no_one(h: Harness) -> None:
+    anna, boris = h.user(1, "Anna"), h.user(2, "Boris")
+    list_id = await h.new_list(anna, "Milk")
+    await h.checklists.add_member(ListMember.editor(list_id=list_id, user_id=boris.id, now=START))
+
+    change, cleared = await h.service.clear_completed(actor=anna, list_id=list_id)
+
+    assert (change.notify, cleared) == ([], 0)

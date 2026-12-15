@@ -17,6 +17,7 @@ from checklist_bot.presentation.telegram.active_list import (
     forget_active_list,
     remember_active_list,
 )
+from checklist_bot.presentation.telegram.digests import ChangeDigests
 from checklist_bot.presentation.telegram.keyboards.checklists import (
     ClearDone,
     DeleteList,
@@ -34,11 +35,13 @@ from checklist_bot.presentation.telegram.texts import (
     ask_name_text,
     checklist_text,
     choose_type_text,
+    cleared_line,
     confirm_delete_text,
     deleted_notice,
     deleted_text,
     overview_text,
     rename_prompt_text,
+    renamed_line,
 )
 
 
@@ -182,13 +185,16 @@ async def open_list(
 async def clear_done(
     callback: CallbackQuery,
     callback_data: ClearDone,
+    bot: Bot,
     state: FSMContext,
     current_user: User,
     checklist_service: ChecklistService,
+    change_digests: ChangeDigests,
 ) -> None:
-    removed = await checklist_service.clear_completed(
+    change, removed = await checklist_service.clear_completed(
         actor=current_user, list_id=callback_data.list_id
     )
+    change_digests.report(bot, change, current_user, cleared_line(removed))
     await show_checklist(callback, state, checklist_service, current_user, callback_data.list_id)
     await callback.answer(f"Removed {removed} completed item{'s' if removed != 1 else ''}.")
 
@@ -209,14 +215,16 @@ async def start_rename(
 
 async def rename_list(
     message: Message,
+    bot: Bot,
     state: FSMContext,
     current_user: User,
     checklist_service: ChecklistService,
+    change_digests: ChangeDigests,
 ) -> None:
     list_id = UUID((await state.get_data())[_RENAME_LIST_ID])
     try:
         # An invalid name raises InvalidListNameError; the state is kept so the user can retry.
-        await checklist_service.rename_list(
+        change, previous_name = await checklist_service.rename_list(
             actor=current_user, list_id=list_id, name=message.text or ""
         )
     except ListNotFoundError:
@@ -225,6 +233,7 @@ async def rename_list(
         await state.set_state(None)
         await forget_active_list(state, list_id)
         raise
+    change_digests.report(bot, change, current_user, renamed_line(previous_name))
     await state.set_state(None)
     await remember_active_list(state, list_id)
     view = await checklist_service.view(actor=current_user, list_id=list_id)
@@ -247,6 +256,7 @@ async def delete_list(
     state: FSMContext,
     current_user: User,
     checklist_service: ChecklistService,
+    change_digests: ChangeDigests,
 ) -> None:
     list_id = callback_data.list_id
     if not callback_data.confirmed:
@@ -258,12 +268,16 @@ async def delete_list(
         return
 
     change = await checklist_service.delete_list(actor=current_user, list_id=list_id)
-    await forget_active_list(state, list_id)
-    summaries = await checklist_service.lists_for(current_user)
-    await edit_or_send(
-        callback,
-        f"{deleted_text(change.checklist)}\n\n{overview_text(summaries)}",
-        overview_keyboard(summaries),
-    )
-    await callback.answer()
-    await notify(bot, change.notify, deleted_notice(current_user, change.checklist))
+    change_digests.forget(list_id)
+    try:
+        await forget_active_list(state, list_id)
+        summaries = await checklist_service.lists_for(current_user)
+        await edit_or_send(
+            callback,
+            f"{deleted_text(change.checklist)}\n\n{overview_text(summaries)}",
+            overview_keyboard(summaries),
+        )
+        await callback.answer()
+    finally:
+        # In `finally`: a failed reply must not keep the others from being told.
+        await notify(bot, change.notify, deleted_notice(current_user, change.checklist))

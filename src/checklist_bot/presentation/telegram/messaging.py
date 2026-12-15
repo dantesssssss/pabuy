@@ -1,10 +1,11 @@
 """Sending and updating messages: the tapped message, and notices to other users."""
 
+import asyncio
 import logging
 from collections.abc import Iterable
 
 from aiogram import Bot
-from aiogram.exceptions import TelegramAPIError, TelegramBadRequest
+from aiogram.exceptions import AiogramError, TelegramBadRequest, TelegramRetryAfter
 from aiogram.types import CallbackQuery, InlineKeyboardMarkup, Message
 
 from checklist_bot.domain.entities import User
@@ -47,6 +48,16 @@ async def notify(bot: Bot, users: Iterable[User], text: str) -> None:
     """
     for user in users:
         try:
-            await bot.send_message(user.telegram_id, text)
-        except TelegramAPIError as error:
-            logger.info("Could not notify user %s: %s", user.id, error.message)
+            try:
+                await bot.send_message(user.telegram_id, text)
+            except TelegramRetryAfter as error:
+                # Too many messages to that chat (change digests share it): wait, try once more.
+                await asyncio.sleep(error.retry_after)
+                await bot.send_message(user.telegram_id, text)
+        except AiogramError as error:  # also a garbled response, not only an API error
+            logger.info("Could not notify user %s: %s", user.id, describe(error))
+
+
+def describe(error: AiogramError) -> str:
+    """The error's kind and Telegram's description, for logs: never a whole response body."""
+    return f"{type(error).__name__}: {getattr(error, 'message', '')}"

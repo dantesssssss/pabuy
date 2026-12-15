@@ -1,6 +1,8 @@
 """Message texts. Messages use HTML parse mode: every user-provided string goes through
 ``html.quote``. Button labels are plain text and need no escaping."""
 
+from collections.abc import Sequence
+
 from aiogram import html
 
 from checklist_bot.application.read_models import (
@@ -9,7 +11,7 @@ from checklist_bot.application.read_models import (
     InvitationPreview,
     MembersView,
 )
-from checklist_bot.domain.entities import MAX_MEMBERS_PER_LIST, Checklist, User
+from checklist_bot.domain.entities import MAX_MEMBERS_PER_LIST, Checklist, ListItem, User
 from checklist_bot.domain.entities.invitation import INVITATION_LIFETIME
 from checklist_bot.domain.enums import ListType, MemberRole
 
@@ -153,3 +155,48 @@ def removed_notice(by: User, checklist: Checklist) -> str:
 
 def deleted_notice(by: User, checklist: Checklist) -> str:
     return f"🗑 {_name(by)} deleted the list {_list(checklist)}."
+
+
+# What other members are told about changes to items and names (digests.py).
+
+MAX_TITLES_PER_LINE = 5
+MAX_TITLE_SHOWN = 60
+
+
+def _title(title: str) -> str:
+    """An item title or list name, escaped and cut short enough for a notice line."""
+    if len(title) > MAX_TITLE_SHOWN:
+        title = f"{title[: MAX_TITLE_SHOWN - 1]}…"
+    return html.quote(title)
+
+
+def added_line(items: Sequence[ListItem]) -> str:
+    titles = ", ".join(_title(item.title) for item in items[:MAX_TITLES_PER_LINE])
+    more = len(items) - MAX_TITLES_PER_LINE
+    return f"➕ added {titles}" + (f" and {more} more" if more > 0 else "")
+
+
+def completion_line(item: ListItem) -> str:
+    if item.is_completed:
+        return f"☑ ticked off {_title(item.title)}"
+    return f"☐ unticked {_title(item.title)}"
+
+
+def removed_line(item: ListItem) -> str:
+    return f"❌ removed {_title(item.title)}"
+
+
+def cleared_line(count: int) -> str:
+    return f"🧹 cleared {count} completed item{'' if count == 1 else 's'}"
+
+
+def renamed_line(previous_name: str) -> str:
+    return f"🏷 renamed it from {_title(previous_name)}"
+
+
+def digest_text(checklist: Checklist, author: User, lines: Sequence[str]) -> str:
+    changes = "\n".join(lines)
+    return (
+        f"✏️ {_name(author)} changed {TYPE_ICONS[checklist.list_type]} {_list(checklist)}:\n"
+        f"{changes}\n\nSee the whole list with /lists."
+    )

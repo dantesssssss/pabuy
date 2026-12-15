@@ -76,7 +76,11 @@ class InvitationPreview:
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class ListChange:
-    """The outcome of a membership change, and who should be told about it."""
+    """A committed change to a list, and the members who should be told about it.
+
+    ``notify`` never includes the member who made the change, and is empty when nothing
+    actually changed.
+    """
 
     checklist: Checklist
     notify: list[User]

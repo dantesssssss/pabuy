@@ -9,6 +9,7 @@ from checklist_bot.application.services.checklist_service import ChecklistServic
 from checklist_bot.application.services.membership_service import MembershipService
 from checklist_bot.domain.entities import User
 from checklist_bot.presentation.telegram.active_list import forget_active_list
+from checklist_bot.presentation.telegram.digests import ChangeDigests
 from checklist_bot.presentation.telegram.keyboards.checklists import ShowMembers, overview_keyboard
 from checklist_bot.presentation.telegram.keyboards.members import (
     LeaveList,
@@ -57,6 +58,7 @@ async def remove_member(
     bot: Bot,
     current_user: User,
     membership_service: MembershipService,
+    change_digests: ChangeDigests,
 ) -> None:
     list_id, telegram_id = callback_data.list_id, callback_data.telegram_id
     if not callback_data.confirmed:
@@ -74,10 +76,15 @@ async def remove_member(
     change = await membership_service.remove_member(
         actor=current_user, list_id=list_id, telegram_id=telegram_id
     )
-    view = await membership_service.members(actor=current_user, list_id=list_id)
-    await edit_or_send(callback, members_text(view), members_keyboard(view))
-    await callback.answer(f"Removed {display_name(change.notify[0])}.")
-    await notify(bot, change.notify, removed_notice(current_user, change.checklist))
+    [removed] = change.notify
+    change_digests.forget(list_id, removed)
+    try:
+        view = await membership_service.members(actor=current_user, list_id=list_id)
+        await edit_or_send(callback, members_text(view), members_keyboard(view))
+        await callback.answer(f"Removed {display_name(removed)}.")
+    finally:
+        # In `finally`: a failed reply must not keep them from being told.
+        await notify(bot, change.notify, removed_notice(current_user, change.checklist))
 
 
 async def leave_list(
@@ -88,6 +95,7 @@ async def leave_list(
     current_user: User,
     membership_service: MembershipService,
     checklist_service: ChecklistService,
+    change_digests: ChangeDigests,
 ) -> None:
     list_id = callback_data.list_id
     if not callback_data.confirmed:
@@ -99,12 +107,16 @@ async def leave_list(
         return
 
     change = await membership_service.leave(actor=current_user, list_id=list_id)
-    await forget_active_list(state, list_id)
-    summaries = await checklist_service.lists_for(current_user)
-    await edit_or_send(
-        callback,
-        f"{left_text(change.checklist)}\n\n{overview_text(summaries)}",
-        overview_keyboard(summaries),
-    )
-    await callback.answer()
-    await notify(bot, change.notify, left_notice(current_user, change.checklist))
+    change_digests.forget(list_id, current_user)
+    try:
+        await forget_active_list(state, list_id)
+        summaries = await checklist_service.lists_for(current_user)
+        await edit_or_send(
+            callback,
+            f"{left_text(change.checklist)}\n\n{overview_text(summaries)}",
+            overview_keyboard(summaries),
+        )
+        await callback.answer()
+    finally:
+        # In `finally`: a failed reply must not keep the others from being told.
+        await notify(bot, change.notify, left_notice(current_user, change.checklist))

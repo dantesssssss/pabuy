@@ -224,7 +224,8 @@ async def test_two_members_ticking_the_same_item_tick_it_once(
     list_id = await bot.shared_list(anna, boris)
 
     async def add(service: ChecklistService) -> list[ListItem]:
-        return await service.add_items(actor=anna, list_id=list_id, titles=["Milk"])
+        _, items = await service.add_items(actor=anna, list_id=list_id, titles=["Milk"])
+        return items
 
     [milk] = await bot.lists(add)
     meeting = Meeting()
