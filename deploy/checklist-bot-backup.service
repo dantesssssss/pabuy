@@ -1,0 +1,33 @@
+# One backup of the bot's database, started daily by checklist-bot-backup.timer and before
+# every deploy by deploy/update.sh. See docs/DEPLOYMENT.md.
+
+[Unit]
+Description=Back up the checklist bot's database
+Documentation=file:/opt/checklist-bot/docs/DEPLOYMENT.md
+
+[Service]
+Type=oneshot
+User=checklist-bot
+Group=checklist-bot
+# The script finds the database through DATABASE_URL. It has no use for the bot token.
+EnvironmentFile=/etc/checklist-bot/env
+UnsetEnvironment=BOT_TOKEN
+StateDirectory=checklist-bot
+StateDirectoryMode=0700
+ExecStart=/opt/checklist-bot/deploy/backup.sh
+
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateNetwork=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+UMask=0077

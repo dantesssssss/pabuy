@@ -7,6 +7,8 @@ from checklist_bot.config import DatabaseSettings, Environment, Settings
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 ENV_EXAMPLE = PROJECT_ROOT / ".env.example"
+SERVER_ENV_EXAMPLE = PROJECT_ROOT / "deploy" / "checklist-bot.env.example"
+SERVICE_UNIT = PROJECT_ROOT / "deploy" / "checklist-bot.service"
 SETTINGS_ENV_VARS = ("BOT_TOKEN", "DATABASE_URL", "LOG_LEVEL", "ENVIRONMENT")
 FAKE_TOKEN = "123456:test-token"
 
@@ -47,6 +49,22 @@ def test_bot_token_is_required() -> None:
         Settings(_env_file=None)
 
 
+@pytest.mark.parametrize(
+    "token", ["", "not-a-token", "abc:secret", "123456:", "123456:with space", " 123456:x"]
+)
+def test_a_malformed_token_is_rejected_without_showing_it(
+    monkeypatch: pytest.MonkeyPatch, token: str
+) -> None:
+    monkeypatch.setenv("BOT_TOKEN", token)
+
+    with pytest.raises(ValidationError) as error:
+        Settings(_env_file=None)
+
+    [problem] = error.value.errors(include_input=False)
+    assert problem["loc"] == ("bot_token",)
+    assert "@BotFather" in problem["msg"]
+
+
 def test_bot_token_is_not_exposed_in_repr(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("BOT_TOKEN", FAKE_TOKEN)
 
@@ -71,14 +89,16 @@ def test_database_settings_do_not_need_a_bot_token(monkeypatch: pytest.MonkeyPat
     assert DatabaseSettings(_env_file=None).database_url == "sqlite+aiosqlite:///./other.db"
 
 
-def test_env_example_is_loadable() -> None:
-    settings = Settings(_env_file=ENV_EXAMPLE)
+@pytest.mark.parametrize("example", [ENV_EXAMPLE, SERVER_ENV_EXAMPLE], ids=lambda p: p.name)
+def test_env_example_is_loadable(example: Path) -> None:
+    settings = Settings(_env_file=example)
 
     assert settings.bot_token.get_secret_value()
 
 
-def test_env_example_documents_every_setting() -> None:
-    lines = ENV_EXAMPLE.read_text(encoding="utf-8").splitlines()
+@pytest.mark.parametrize("example", [ENV_EXAMPLE, SERVER_ENV_EXAMPLE], ids=lambda p: p.name)
+def test_env_example_documents_every_setting(example: Path) -> None:
+    lines = example.read_text(encoding="utf-8").splitlines()
     documented = {
         line.split("=", 1)[0].strip()
         for line in lines
@@ -86,3 +106,14 @@ def test_env_example_documents_every_setting() -> None:
     }
 
     assert documented == {name.upper() for name in Settings.model_fields}
+
+
+def test_the_server_keeps_its_database_where_the_service_may_write() -> None:
+    """The unit makes the file system read-only except its state directory."""
+    settings = Settings(_env_file=SERVER_ENV_EXAMPLE)
+    unit = SERVICE_UNIT.read_text(encoding="utf-8").splitlines()
+
+    assert "ProtectSystem=strict" in unit
+    assert "StateDirectory=checklist-bot" in unit
+    assert settings.database_url.startswith("sqlite+aiosqlite:////var/lib/checklist-bot/")
+    assert settings.environment is Environment.PRODUCTION

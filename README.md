@@ -6,8 +6,8 @@ people first, with room for more users later.
 
 > **Status: early development.** Lists work and can be shared: create to-do and shopping
 > lists, add and tick off items, and invite someone with a one-time link. Members are told
-> what the others changed, in one message per person and trip. See
-> [Implementation status](#implementation-status).
+> what the others changed, in one message per person and trip. It can run on a Linux server
+> as a systemd service. See [Implementation status](#implementation-status).
 
 ## Technology stack
 
@@ -65,7 +65,8 @@ uv run checklist-bot          # start long polling; stop with Ctrl+C
 ```
 
 The bot does not migrate the database itself. Without `alembic upgrade head`, every update
-fails with `no such table`.
+fails with `no such table`. On a server, the systemd service runs the migrations before
+every start (see [Deployment](#deployment)).
 
 Only one process may poll a given bot token at a time. A second one gets
 `409 Conflict` from Telegram.
@@ -91,6 +92,14 @@ In a private chat with the bot:
 Both people must have started the bot. Opening the invitation link takes care of that.
 
 The open list is remembered in memory, so after a restart open it again with `/lists`.
+
+## Deployment
+
+The bot runs on a Linux server as a systemd service, deployed from a git checkout with uv:
+no Docker, no open ports. [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) covers the first-time
+setup on an Azure VM with Ubuntu 24.04, deploying and rolling back with
+`deploy/update.sh`, logs, and the daily database backups. The files it installs are in
+`deploy/`.
 
 ## Development commands
 
@@ -123,7 +132,9 @@ uv run alembic upgrade head      # apply migrations
 | Sharing: invitations, joining, members, leaving, renaming | Done           |
 | Change notices for the other members of a shared list    | Done            |
 | Editing other members' open list messages in place       | Not planned yet |
-| Docker, CI                                               | Not planned yet |
+| Running on a Linux server: systemd service, deploy script, daily backups | Done |
+| Docker                                                   | Not planned     |
+| CI                                                       | Not yet         |
 
 ## Documentation
 
@@ -132,5 +143,6 @@ uv run alembic upgrade head      # apply migrations
 - [docs/DATABASE.md](docs/DATABASE.md): entities, relationships, constraints and SQLite notes
 - [docs/TELEGRAM_INTEGRATION.md](docs/TELEGRAM_INTEGRATION.md): polling, callbacks, deep links, invitations
 - [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md): setup, conventions, testing and migrations
+- [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md): running the bot on a server, deploys and backups
 - [docs/SKILLS.md](docs/SKILLS.md): recommended Claude Code skills and plugins
 - [CLAUDE.md](CLAUDE.md): standing instructions for Claude Code sessions

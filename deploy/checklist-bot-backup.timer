@@ -1,0 +1,13 @@
+# Back up the bot's database once a day. See docs/DEPLOYMENT.md.
+
+[Unit]
+Description=Daily backup of the checklist bot's database
+
+[Timer]
+OnCalendar=*-*-* 03:30:00 UTC
+RandomizedDelaySec=15min
+# A backup missed while the VM was off runs when it is back.
+Persistent=true
+
+[Install]
+WantedBy=timers.target
