@@ -87,7 +87,8 @@ In a private chat with the bot:
 - When someone changes a shared list, the other members get one message saying what
   changed ("✏️ @anna changed 🛒 Groceries: ☑ ticked off Milk …"). While that person keeps
   going, the same message is updated instead of sending new ones, so a shopping trip makes
-  one notification.
+  one notification. Each change goes out after 2 seconds, so ticking the wrong item and
+  unticking it right away tells no one.
 
 Both people must have started the bot. Opening the invitation link takes care of that.
 
@@ -132,6 +133,7 @@ uv run alembic upgrade head      # apply migrations
 | Lists and items (create, add, tick, remove, view, delete) | Done           |
 | Sharing: invitations, joining, members, leaving, renaming | Done           |
 | Change notices for the other members of a shared list    | Done            |
+| A tick undone within 2 seconds is not reported to the others | Done        |
 | Editing other members' open list messages in place       | Not planned yet |
 | Running on a Linux server: systemd service, deploy script, daily backups | Done |
 | Telegram alert to the admin when the bot or a backup fails | Done |

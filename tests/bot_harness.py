@@ -11,7 +11,8 @@ from a second connection, and the harness fails the test if it could not.
 
 import asyncio
 import sqlite3
-from collections.abc import AsyncGenerator, Iterator
+from collections.abc import AsyncGenerator, AsyncIterator, Callable, Iterator
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from itertools import count
 from typing import Any, cast
@@ -135,6 +136,51 @@ class RecordingSession(BaseSession):
         pass
 
 
+class FakeTime:
+    """The monotonic clock and pauses of background work such as change digests, in seconds.
+    A pause passes at once and moves the clock on to its end, unless time is held still
+    (``stop``): then pauses wait until ``start``, so what happens meanwhile happens within a
+    moment. ``at`` makes something happen at a given time, while a pause passes it."""
+
+    def __init__(self) -> None:
+        self.now = 0.0
+        self.sleeps: list[float] = []
+        self._running = asyncio.Event()
+        self._running.set()
+        self._planned: list[tuple[float, Callable[[], None]]] = []
+
+    def clock(self) -> float:
+        return self.now
+
+    def at(self, moment: float, action: Callable[[], None]) -> None:
+        self._planned.append((moment, action))
+
+    async def sleep(self, seconds: float) -> None:
+        self.sleeps.append(seconds)
+        end = self.now + seconds
+        # Let tasks already waiting to run see the time before this pause moves it on, as
+        # they would in real time; otherwise a later task could overtake an earlier one.
+        await asyncio.sleep(0)
+        await self._running.wait()
+        for planned in sorted((p for p in self._planned if p[0] <= end), key=lambda p: p[0]):
+            self._planned.remove(planned)
+            moment, action = planned
+            self.now = max(self.now, moment)
+            action()
+        self.now = max(self.now, end)
+        await asyncio.sleep(0)
+
+    def stop(self) -> None:
+        self._running.clear()
+
+    def start(self) -> None:
+        self._running.set()
+
+    @property
+    def running(self) -> bool:
+        return self._running.is_set()
+
+
 class BotHarness:
     def __init__(
         self,
@@ -144,7 +190,7 @@ class BotHarness:
         telegram_fails: bool = False,
         blocked_by: frozenset[int] = frozenset(),
         answers_fail: bool = False,
-        digests: ChangeDigests | None = None,
+        alongside: "BotHarness | None" = None,
     ) -> None:
         self.user = user
         self.chat = Chat(id=user.id, type="private")
@@ -159,10 +205,15 @@ class BotHarness:
             answers_fail=answers_fail,
         )
         self.bot = Bot("123456:TEST", session=self.telegram)
-        # Change digests go out in the background; the harness skips their pauses and waits
-        # for them after every update, so tests see the messages at once. Pass another
-        # harness's `digests` to share them, as all users share one dispatcher in production.
-        self.digests = digests or ChangeDigests(sleep=_no_wait)
+        # Change digests go out in the background; their pauses pass at once (`FakeTime`) and
+        # the harness waits for them after every update, so tests see the messages at once.
+        # Pass another user's harness as `alongside` to share its digests and time, as all
+        # users share one dispatcher in production.
+        if alongside is None:
+            self.time = FakeTime()
+            self.digests = ChangeDigests(clock=self.time.clock, sleep=self.time.sleep)
+        else:
+            self.time, self.digests = alongside.time, alongside.digests
         self.dispatcher = create_dispatcher(
             session_factory=session_factory, change_digests=self.digests
         )
@@ -194,6 +245,17 @@ class BotHarness:
         )
         return await self._feed(Update(update_id=next(self._ids), callback_query=callback))
 
+    @asynccontextmanager
+    async def at_once(self) -> AsyncIterator[None]:
+        """What happens inside comes within a moment, as two quick taps do: the background
+        work's pauses, such as a change's undo window, end only afterwards."""
+        self.time.stop()
+        try:
+            yield
+        finally:
+            self.time.start()
+        await self.digests.flush()
+
     def sent_to(self, user: TelegramUser) -> list[str]:
         """The messages this harness's bot sent to another user's chat (notices), oldest
         first, as they read now: edits applied."""
@@ -216,7 +278,8 @@ class BotHarness:
     async def _feed(self, update: Update) -> Calls:
         already = len(self.telegram.requests)
         await self.dispatcher.feed_update(self.bot, update)
-        await self.digests.flush()
+        if self.time.running:
+            await self.digests.flush()
         if self.telegram.calls_while_write_locked:
             msg = (
                 "Telegram was called inside an open write transaction: "
@@ -262,10 +325,6 @@ class BotHarness:
             msg = f"No message in this chat has buttons left; latest: {self.latest_text()!r}"
             raise AssertionError(msg)
         return keyboards[-1]
-
-
-async def _no_wait(_: float) -> None:
-    await asyncio.sleep(0)
 
 
 async def _is_write_locked(database: str) -> bool:

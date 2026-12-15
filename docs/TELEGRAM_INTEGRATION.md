@@ -314,6 +314,14 @@ Each member has their own copy of the list message in their own chat. When Anna 
   one notification. Further changes by the same author to the same list are added to that
   message by **editing** it, which Telegram does not notify about. A shopping trip makes one
   notification, not one per tick.
+- **A moment to take a tap back.** Each change waits 2 seconds (`UNDO_WINDOW`), counted
+  from its own tap, before it goes out. Ticking an item and unticking it again within that
+  time (or the reverse), as after tapping the wrong row, takes both back: the others hear
+  of neither. Only the author's own tap takes their change back, and only until someone
+  else changes the item: another member setting it back is a change of their own, and
+  after it the author's next tap is a change too (a tap that changes nothing does not
+  count). A tick set back after the window is reported as an untick, even if its delivery
+  is late.
 - **A new message** starts when the author pauses for 10 minutes (`DIGEST_PAUSE`), after
   30 lines or 4096 characters, or when the old message cannot be edited (deleted, too old;
   the new one then carries the lines the old one never showed). Another author, or another
@@ -322,13 +330,17 @@ Each member has their own copy of the list message in their own chat. When Anna 
   per message delivers it. Handlers call it as soon as the service returns, **before**
   replying to the author, so a slow or failing Telegram call never delays the author, and
   a failed reply to the author (say, a tap too old to answer) cannot keep the others from
-  hearing of it. Edits of one message are at least a second apart (`EDIT_INTERVAL`), so a
-  burst of taps goes out as one edit and stays within Telegram's per-chat limits.
+  hearing of it. Requests about one message are at least a second apart
+  (`EDIT_INTERVAL`), counted from the end of the previous one, as Telegram allows about one
+  message a second per chat; the changes whose undo window ends meanwhile go out together
+  in the next edit. Messages from several authors to one member are spaced separately, so
+  several people ticking at once can still reach Telegram's limit; the delivery then waits
+  as Telegram asks (below).
 - **What is reported:** items added (up to five titles, then "and N more"), ticked,
   unticked and removed, completed items cleared, and the list renamed (with its previous
   name). Titles are escaped and cut to 60 characters, so a line always fits a message.
   Nothing is reported when nothing changed: a double tap, clearing when nothing is done,
-  renaming to the same name. Joins, leaving, removal and deletion keep their own notices
+  renaming to the same name, a tick set back within the undo window. Joins, leaving, removal and deletion keep their own notices
   (`messaging.notify`).
 - **Who is told:** the services return the other members in `ListChange.notify`, never
   the author, and only after the change is committed.
@@ -346,8 +358,9 @@ Each member has their own copy of the list message in their own chat. When Anna 
 - **State** lives in memory, one `ChangeDigests` per dispatcher (workflow data, §2), like
   the FSM storage: after a restart the next change starts a new message. When the bot
   stops, aiogram first waits up to five seconds (`SHUTDOWN_GRACE_SECONDS`) for updates
-  still being handled, then pending deliveries get another five seconds before they are
-  cancelled.
+  still being handled, then pending deliveries get another five seconds, enough for the
+  changes still in their undo window, before they are cancelled. Times come from the
+  monotonic clock, so a correction of the server's clock cannot hold notices back.
 - **Not done:** other members' open list messages are not edited (option A), and there is
   no 🔄 button (C). A member sees the current state by opening the list again; the notice
   says so ("See the whole list with /lists").
