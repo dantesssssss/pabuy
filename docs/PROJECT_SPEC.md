@@ -12,6 +12,8 @@ interaction happens in private chats with the bot.
 - One-tap completion: items are ticked and unticked with inline buttons.
 - Sharing that just works: one link adds the other person to a list.
 - Shared state: everyone sees who completed what, and lists stay current.
+- Cheaper shopping: a shopping list shows which of its items are on offer this week at
+  the stores its members use.
 
 ### Non-goals (for now)
 
@@ -103,6 +105,28 @@ FR-9 to FR-15 are **implemented**.
   sent again as a new message, so it appears below the items the user just typed.
 - **FR-19** Invitations use `t.me/<bot>?start=<token>` deep links. **Implemented.**
 
+### 3.4 Deal search
+
+Members of a shopping list can see which of its items are on promotion this week at Lidl,
+Biedronka, Auchan, Rossmann and Hebe, from the stores' leaflets (gazetki). **Groceries
+only**: food, drinks, alcohol, household chemicals, cosmetics and hygiene, baby products
+and pet food. Electronics, tools, appliances, kitchenware, clothes, toys, furniture and
+decorations are left out, even when they are in the same leaflet.
+
+- **FR-20** Every morning the server reads the stores' new current and upcoming leaflets
+  from gazetkowo.pl, has Gemini read the grocery offers off their pages (product, price,
+  crossed-out price, promotion, conditions such as a loyalty card, dates), and keeps them
+  until they end. A leaflet is read once. **Implemented** (`checklist-bot deals`).
+- **FR-21** Any member of a shopping list can turn deal search on and choose one or more of
+  the five stores, or turn it off. To-do lists have no deal search. *Planned.*
+- **FR-22** A list with deal search shows the best current price on each item that has an
+  offer, and a **Deals** screen lists every matching offer with its store, price,
+  conditions and last day. Item names in any language match Polish offers. *Planned.*
+- **FR-23** When new leaflets bring offers for a list's open items, its members get one
+  message about them. *Planned.*
+- **FR-24** Without a Gemini API key on the server, deal search is off and the bot shows
+  nothing about it. **Implemented** for the import.
+
 ## 4. Use cases
 
 | ID    | Use case | Actor | Outline |
@@ -141,13 +165,18 @@ A bot cannot start a private conversation. It can only message users who have pr
   of them chose (see TELEGRAM_INTEGRATION.md §4), and members acting at the same moment
   cannot push a list past its caps (DATABASE.md §5).
 - **Privacy:** the bot stores only the data it needs: Telegram ID, first name and
-  username, plus list content.
+  username, plus list content. Deal search sends leaflet pages to Google Gemini; once
+  lists can watch stores (FR-21), the item names of those lists will go to Gemini too, to
+  match them with offers, and the stores screen will say so. On Gemini's free tier, Google
+  may use what it receives to improve its products.
 - **Security:** invitation tokens are unguessable, expiring and single-use. Every action
   checks membership; callback data is never trusted on its own.
 - **Operability:** configuration comes from environment variables; logs go to stderr. On a
   server the bot runs as a systemd service with daily database backups, is deployed from
-  GitHub once CI passes, and tells the admin on Telegram when it, a backup or a deploy fails
-  (DEPLOYMENT.md).
+  GitHub once CI passes, and tells the admin on Telegram when it, a backup, a deploy or the
+  daily leaflet import fails (DEPLOYMENT.md).
+- **Cost:** deal search fits Gemini's free tier. Its daily request quota is a limit, not a
+  failure: what is left waits for the next morning.
 
 ## 6. Future functionality
 

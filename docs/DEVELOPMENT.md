@@ -9,6 +9,9 @@ uv run alembic upgrade head
 uv run checklist-bot
 ```
 
+Deal search also needs `GEMINI_API_KEY` in `.env` (README, Configuration); then
+`uv run checklist-bot deals --store hebe` imports one small store's leaflets.
+
 - Python comes from `.python-version` (3.12). uv downloads it if it is missing. The code
   targets 3.12+ (`requires-python = ">=3.12"`).
 - Run everything from the project root: `.env` and the default SQLite path are relative
@@ -43,6 +46,7 @@ Rules:
 | `aiosqlite` | Async SQLite driver used by `sqlite+aiosqlite://` URLs |
 | `alembic` | Schema migrations |
 | `pydantic`, `pydantic-settings` | Typed configuration (`pydantic` is also imported directly, for `SecretStr`) |
+| `aiohttp` | HTTP client for deal search: gazetkowo.pl leaflets and the Gemini REST API. Already installed by aiogram; declared because the code imports it. |
 
 ## 3. Coding conventions
 

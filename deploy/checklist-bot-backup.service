@@ -11,9 +11,9 @@ OnFailure=checklist-bot-alert@%n.service
 Type=oneshot
 User=checklist-bot
 Group=checklist-bot
-# The script finds the database through DATABASE_URL. It has no use for the bot token.
+# The script finds the database through DATABASE_URL. It has no use for the secrets.
 EnvironmentFile=/etc/checklist-bot/env
-UnsetEnvironment=BOT_TOKEN
+UnsetEnvironment=BOT_TOKEN GEMINI_API_KEY
 StateDirectory=checklist-bot
 StateDirectoryMode=0700
 ExecStart=/opt/checklist-bot/deploy/backup.sh

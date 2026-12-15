@@ -11,7 +11,15 @@ SERVER_ENV_EXAMPLE = PROJECT_ROOT / "deploy" / "checklist-bot.env.example"
 SERVICE_UNIT = PROJECT_ROOT / "deploy" / "checklist-bot.service"
 # Read by deploy/ scripts on the server, not by the bot.
 SERVER_ONLY_SETTINGS = {ENV_EXAMPLE: set(), SERVER_ENV_EXAMPLE: {"ALERT_CHAT_ID"}}
-SETTINGS_ENV_VARS = ("BOT_TOKEN", "DATABASE_URL", "LOG_LEVEL", "ENVIRONMENT")
+SETTINGS_ENV_VARS = (
+    "BOT_TOKEN",
+    "DATABASE_URL",
+    "LOG_LEVEL",
+    "ENVIRONMENT",
+    "GEMINI_API_KEY",
+    "GEMINI_MODEL",
+    "GEMINI_MIN_INTERVAL_SECONDS",
+)
 FAKE_TOKEN = "123456:test-token"
 
 
@@ -74,6 +82,46 @@ def test_bot_token_is_not_exposed_in_repr(monkeypatch: pytest.MonkeyPatch) -> No
 
     assert FAKE_TOKEN not in repr(settings)
     assert FAKE_TOKEN not in str(settings.model_dump())
+
+
+def test_deal_search_is_off_without_a_gemini_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("BOT_TOKEN", FAKE_TOKEN)
+    monkeypatch.setenv("GEMINI_API_KEY", "  ")
+
+    assert Settings(_env_file=None).gemini_api_key is None
+
+
+def test_the_gemini_key_is_not_exposed_in_repr(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("BOT_TOKEN", FAKE_TOKEN)
+    monkeypatch.setenv("GEMINI_API_KEY", "gemini-secret-key")
+
+    settings = Settings(_env_file=None)
+
+    assert settings.gemini_api_key is not None
+    assert settings.gemini_api_key.get_secret_value() == "gemini-secret-key"
+    assert "gemini-secret-key" not in repr(settings)
+    assert "gemini-secret-key" not in str(settings.model_dump())
+
+
+def test_a_model_name_copied_from_googles_list_is_accepted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("BOT_TOKEN", FAKE_TOKEN)
+    monkeypatch.setenv("GEMINI_MODEL", " models/gemini-3.5-flash-lite ")
+
+    assert Settings(_env_file=None).gemini_model == "gemini-3.5-flash-lite"
+
+
+@pytest.mark.parametrize("model", ["../files", "gemini flash", "Gemini/3", "models/../x"])
+def test_a_gemini_model_that_is_not_a_model_name_is_rejected(
+    monkeypatch: pytest.MonkeyPatch, model: str
+) -> None:
+    """The name becomes part of the API's URL path."""
+    monkeypatch.setenv("BOT_TOKEN", FAKE_TOKEN)
+    monkeypatch.setenv("GEMINI_MODEL", model)
+
+    with pytest.raises(ValidationError, match="gemini_model"):
+        Settings(_env_file=None)
 
 
 def test_unknown_log_level_is_rejected(monkeypatch: pytest.MonkeyPatch) -> None:

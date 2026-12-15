@@ -7,7 +7,9 @@ people first, with room for more users later.
 > **Status: early development.** Lists work and can be shared: create to-do and shopping
 > lists, add and tick off items, and invite someone with a one-time link. Members are told
 > what the others changed, in one message per person and trip. It can run on a Linux server
-> as a systemd service. See [Implementation status](#implementation-status).
+> as a systemd service. Deal search is being built: every morning the server reads this
+> week's grocery offers from the Lidl, Biedronka, Auchan, Rossmann and Hebe leaflets; showing
+> them in shopping lists comes next. See [Implementation status](#implementation-status).
 
 ## Technology stack
 
@@ -52,6 +54,9 @@ Then edit `.env`:
 | `DATABASE_URL` | no       | `sqlite+aiosqlite:///./checklist_bot.db` | SQLAlchemy async URL                       |
 | `LOG_LEVEL`    | no       | `INFO`                                   | `DEBUG`, `INFO`, `WARNING`, `ERROR`, `CRITICAL` |
 | `ENVIRONMENT`  | no       | `development`                            | `development` or `production`              |
+| `GEMINI_API_KEY` | no     | empty                                    | Gemini API key for deal search, from [AI Studio](https://aistudio.google.com/apikey); the free tier is enough. Empty: deal search is off. A Gemini app subscription (also the student plan) does not include API keys. Keep it secret. |
+| `GEMINI_MODEL` | no       | `gemini-3.5-flash-lite`                  | Model that reads leaflet pages             |
+| `GEMINI_MIN_INTERVAL_SECONDS` | no | `4`                           | Spacing between Gemini requests, for the free tier's per-minute limit |
 
 Environment variables override `.env`. Run commands from the project root, because both
 `.env` and the default SQLite path are resolved relative to the current directory.
@@ -62,7 +67,15 @@ Environment variables override `.env`. Run commands from the project root, becau
 ```bash
 uv run alembic upgrade head   # create or upgrade the database; run after every pull
 uv run checklist-bot          # start long polling; stop with Ctrl+C
+uv run checklist-bot deals    # deal search: import this week's leaflets once, then exit
+uv run checklist-bot deals --store hebe   # only one store's (repeat --store for more)
 ```
+
+`checklist-bot deals` reads the current and upcoming leaflets of the five stores from
+[gazetkowo.pl](https://www.gazetkowo.pl), has Gemini read the grocery offers off their
+pages, and stores them; leaflets already read are skipped. On a server a timer runs it every
+morning. The first run reads every current leaflet, a few hundred Gemini requests; if the
+free tier's daily quota runs out, the next run continues.
 
 The bot does not migrate the database itself. Without `alembic upgrade head`, every update
 fails with `no such table`. On a server, the systemd service runs the migrations before
@@ -140,6 +153,9 @@ uv run alembic upgrade head      # apply migrations
 | Docker                                                   | Not planned     |
 | CI on GitHub: ruff, mypy and pytest before every deploy (not on pull requests for now) | Done |
 | Deploy from GitHub with a button or a `v` tag, after CI passes | Done |
+| Deal search: daily import of store leaflets (gazetkowo.pl), grocery offers read by Gemini | Done |
+| Deal search: shopping lists watch stores; deals shown on items and a Deals screen | Planned (next) |
+| Deal search: a message to members when new leaflets bring deals for their items | Planned |
 
 ## Documentation
 

@@ -8,7 +8,8 @@ such as DI containers, command buses or generic base repositories.
 
 ```text
 src/checklist_bot/
-├── main.py              composition root: builds everything and starts polling
+├── main.py              composition root: builds everything and starts polling, or runs
+│                        the daily leaflet import (`checklist-bot deals`)
 ├── config/              typed settings (pydantic-settings)
 ├── presentation/        Telegram adapter (aiogram)
 │   └── telegram/
@@ -35,24 +36,29 @@ src/checklist_bot/
 ├── application/         use cases
 │   ├── interfaces/
 │   │   ├── clock.py         Clock type + utc_now
-│   │   ├── repositories.py  repository Protocols (User, Checklist, Item, Invitation)
+│   │   ├── repositories.py  repository Protocols (User, Checklist, Item, Invitation, Deal)
+│   │   ├── deals.py         LeafletSource, OfferExtractor and their errors (deal search)
 │   │   └── unit_of_work.py  UnitOfWork Protocol (commit)
 │   ├── read_models.py   ChecklistView, MembersView, ListChange, ...: what screens show
 │   └── services/
 │       ├── user_service.py        UserService.ensure_registered
 │       ├── checklist_service.py   ChecklistService: lists and items
 │       ├── membership_service.py  MembershipService: invitations, joining, leaving, removing
+│       ├── leaflet_import_service.py  LeafletImportService: the daily leaflet import
 │       └── access.py              require_membership and the list cap, shared by both
 ├── domain/              business concepts and rules, framework-free
-│   ├── entities/            User, Checklist, ListMember, ListItem, Invitation
-│   ├── enums/               ListType, MemberRole
+│   ├── entities/            User, Checklist, ListMember, ListItem, Invitation, Leaflet, Offer
+│   ├── enums/               ListType, MemberRole, Store
 │   └── exceptions/          DomainError hierarchy
 └── infrastructure/      technical implementations
+    ├── deals/
+    │   ├── gazetkowo.py     GazetkowoSource: leaflets and their page images from gazetkowo.pl
+    │   └── gemini.py        GeminiClient (REST, paced, retried), GeminiOfferExtractor
     └── persistence/
         ├── database.py      async engine and session factory
         ├── unit_of_work.py  SqlAlchemyUnitOfWork
-        ├── models/          Base, UtcDateTime type, User, Checklist, ListMember, ListItem and Invitation models
-        ├── repositories/    SqlAlchemy{User,Checklist,Item,Invitation}Repository
+        ├── models/          Base, UtcDateTime type, User, Checklist, ListMember, ListItem, Invitation, Leaflet and Offer models
+        ├── repositories/    SqlAlchemy{User,Checklist,Item,Invitation,Deal}Repository
         └── migrations/      Alembic environment and revisions
 ```
 
@@ -62,7 +68,7 @@ src/checklist_bot/
 | **Application** | One service method per use case: loads entities through repository protocols, asks the domain to perform the change, persists it. Defines the protocols it needs in `interfaces/`. | Domain | aiogram, SQLAlchemy, infrastructure, presentation |
 | **Infrastructure** | SQLAlchemy models, repositories mapping models ↔ entities, the engine, migrations. | Domain, application (to implement its protocols), config | aiogram, presentation |
 | **Presentation** | aiogram routers, filters, keyboards, message text, middlewares. Translates Telegram updates into service calls and results into messages. | Application, domain (enums, exceptions); middlewares and `dispatcher.py` may also import infrastructure for wiring | In `handlers/`: SQLAlchemy, infrastructure |
-| **Composition root** (`main.py`) | Loads settings, creates the engine, bot and dispatcher, starts polling, disposes resources. | Everything | n/a |
+| **Composition root** (`main.py`) | Loads settings, creates the engine, bot and dispatcher, starts polling, disposes resources. For `checklist-bot deals` it builds the leaflet import instead and runs it once. | Everything | n/a |
 
 `tests/unit/test_architecture.py` checks the "must not import" column statically on every
 test run.
@@ -201,7 +207,8 @@ The project uses no DI framework. Dependencies are passed in three ways:
 
 When a new service is added, `DatabaseMiddleware` constructs it next to `UserService`. If
 that list grows long, move the construction into a small `build_services(session)` function;
-there is no need for a container.
+there is no need for a container. A service that no update uses, such as
+`LeafletImportService` for `checklist-bot deals`, is built in `main.py` for its command.
 
 ## 6. Design decisions
 
@@ -229,10 +236,15 @@ there is no need for a container.
 | HTML parse mode by default. | Predictable escaping rules. Every piece of user text must be escaped. |
 | Enum values equal member names (`"TODO"`, `"OWNER"`). | The stored value is unambiguous whether SQLAlchemy persists enum names or values. |
 | Absolute imports only (Ruff `TID252`). | Makes the architecture test simple and imports greppable. |
-| Deployed as a systemd service on a Linux VM, from a git checkout with uv; no Docker. See DEPLOYMENT.md. | One process and one SQLite file: systemd already restarts the bot, starts it at boot, keeps its logs and sandboxes it, so a container would add an image build and a daemon without adding safety. Revisit with a second service (e.g. PostgreSQL) or a container-only host. |
+| Deployed as a systemd service on a Linux VM, from a git checkout with uv; no Docker. See DEPLOYMENT.md. | One bot process (and a short daily job) and one SQLite file: systemd already restarts the bot, starts it at boot, keeps its logs and sandboxes it, so a container would add an image build and a daemon without adding safety. Revisit with a second service (e.g. PostgreSQL) or a container-only host. |
 | A configuration error exits with status 78 (`EX_CONFIG`), which the unit does not restart: a missing or malformed setting, or a token Telegram rejects at startup. | Restarting cannot fix those, and would ask Telegram again every few seconds. Other failures (no network at boot, a crash) are restarted. Not covered: a token revoked while the bot runs (aiogram keeps retrying `getUpdates`) and a wrong `DATABASE_URL` (the migration step fails and is retried); both show in the log. |
 | Failure alerts: `OnFailure=` runs `deploy/alert.sh` (sh and curl), which messages the admin through the bot's own token; a crash loop once, then every 30 minutes. | The bot must be able to say it is broken when a deploy has broken its Python environment, hence no Python. systemd 255 starts `OnFailure=` units on every failure, including each one followed by a restart (tested on the VM), hence the 30-minute limit. It folds a failure that comes while an alert runs into that run, so the alert checks the state again before it ends. The bot's own token needs no extra setup; the cost is that a token problem cannot be reported, which the admin causes and knows about. |
 | CI on GitHub Actions, and deploys from GitHub: the Deploy workflow (a button, or a `v` tag) runs the checks, then creates a GitHub deployment, which a timer on the server picks up and deploys. | The admin asked to deploy by a button or a tag, with checks first. The server pulls, so GitHub holds no SSH key or server address, and SSH stays limited to the admin's IP. A deployment rather than a pushed branch: GitHub refuses to let a workflow's token move a branch or tag across a change to `.github/workflows/`, and each press is a new request, so the same commit can be deployed again. The cost is up to two minutes' delay (90-second checks, within GitHub's 60 requests an hour without a login), and the deploy's log is on the server and in the Telegram message, not on GitHub. For now the checks run only before a deploy, at the admin's request, not on pull requests or pushes: a change that breaks them is found when it is deployed, and the deploy then stops before the server is asked. |
+| Deal search's leaflet import is a separate daily job, `checklist-bot deals` (a subcommand of `main.py`) started by `checklist-bot-deals.timer`, not a task inside the bot. | A slow or failing AI request never touches the bot, a failed import reaches the admin through the same `OnFailure=` alert as a failed backup, and `main.py` stays the only composition root. The cost is a second process writing to SQLite. It writes after each Gemini request (four pages) and commits at once, so it never holds the write lock during network calls and the bot waits for it at most milliseconds. Saving per request also means a run stopped by the free tier's daily quota keeps what it read, and the next run reads on: Lidl's food leaflet alone has over a hundred pages. |
+| Leaflets come from gazetkowo.pl, one site for all five chains, read through its structured data: the store page's JSON-LD list of leaflets with their dates, and the leaflet page's Next.js payload with its pages in order. Gemini reads the offers off the page images. | The user suggested the site. The chains' own sites would need five scrapers. No PDFs are offered, but Gemini reads images as well, and at 1 280 px wide the prices are legible (spike, 2026-12-15). robots.txt allows everything and the terms say nothing about automated access. Requests go only to two allowed hosts over HTTPS, a second apart, without following redirects, because the URLs come from the pages read. |
+| Gemini through its REST API over aiohttp, not Google's `google-genai` SDK. | One endpoint with JSON in and out: aiohttp is already installed (aiogram uses it), so this adds no package. Behind the `OfferExtractor` protocol, so the service is tested with a fake. |
+| `gemini-3.5-flash-lite`, low thinking, four pages per request; groceries only. | Measured in the spike: as accurate as `gemini-3.8-flash` on real leaflets, but about 6 seconds a request instead of 108. The user wants groceries only, no tech. A `category` field in the answer's schema keeps electronics, tools and clothes out, and a leaflet whose first three requests find no groceries is abandoned, because Lidl's weekly non-food catalogue alone has 68 pages. |
+| Leaflet validity is stored as `DATE` and compared with today's date in Europe/Warsaw (`store_date`), an exception to "timestamps in UTC". | Leaflets print Polish calendar days ("od 14.12 do 16.12"), not instants. Converting them to UTC would shift a day's end by one or two hours. |
 
 ## 7. Deviations from the originally proposed structure
 

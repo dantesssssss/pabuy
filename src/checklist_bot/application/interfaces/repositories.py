@@ -5,12 +5,21 @@ caller's transaction and never commit; services commit through ``UnitOfWork``.
 """
 
 from collections.abc import Sequence
-from datetime import datetime
+from datetime import date, datetime
 from typing import Protocol
 from uuid import UUID
 
 from checklist_bot.application.read_models import ChecklistSummary
-from checklist_bot.domain.entities import Checklist, Invitation, ListItem, ListMember, User
+from checklist_bot.domain.entities import (
+    Checklist,
+    Invitation,
+    Leaflet,
+    ListItem,
+    ListMember,
+    Offer,
+    User,
+)
+from checklist_bot.domain.enums import Store
 
 
 class UserRepository(Protocol):
@@ -110,5 +119,26 @@ class InvitationRepository(Protocol):
 
         Returns False if someone else accepted it first, so one link admits one person even
         when two people tap Join at the same moment.
+        """
+        ...
+
+
+class DealRepository(Protocol):
+    """Imported leaflets and their offers."""
+
+    async def leaflets_of(self, store: Store) -> dict[str, Leaflet]:
+        """The store's saved leaflets, finished or not, by source ID."""
+        ...
+
+    async def offers_of(self, leaflet_id: UUID) -> list[Offer]: ...
+
+    async def save_leaflet(self, leaflet: Leaflet, offers: Sequence[Offer]) -> None:
+        """Add the leaflet, or save how far it has been read, together with new offers."""
+        ...
+
+    async def delete_expired(self, *, before: date) -> int:
+        """Delete leaflets that ended before ``before`` and have no offer still running.
+
+        Their offers go with them. Returns how many leaflets were deleted.
         """
         ...

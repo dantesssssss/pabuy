@@ -1,0 +1,15 @@
+# Import store leaflets for deal search every morning. See docs/DEPLOYMENT.md.
+# Daily, not weekly: Lidl and Biedronka publish new leaflets twice a week, and leaflets already
+# imported are skipped, so a day without new ones costs a few page loads.
+
+[Unit]
+Description=Daily leaflet import for the checklist bot's deal search
+
+[Timer]
+OnCalendar=*-*-* 06:00:00 Europe/Warsaw
+RandomizedDelaySec=10min
+# A run missed while the VM was off runs when it is back.
+Persistent=true
+
+[Install]
+WantedBy=timers.target

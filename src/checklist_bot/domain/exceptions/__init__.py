@@ -63,10 +63,17 @@ class MemberNotFoundError(DomainError):
     default_message = "They are no longer a member of this list."
 
 
+class InvalidLeafletDataError(DomainError):
+    """A leaflet or offer read from a store's leaflet that cannot be stored."""
+
+    default_message = "This leaflet data is not valid."
+
+
 __all__ = [
     "DomainError",
     "InvalidInvitationError",
     "InvalidItemTitleError",
+    "InvalidLeafletDataError",
     "InvalidListNameError",
     "ItemNotFoundError",
     "ListFullError",
