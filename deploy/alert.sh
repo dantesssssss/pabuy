@@ -1,7 +1,7 @@
 #!/bin/sh
 # Tell the admin on Telegram that a unit failed. Run by checklist-bot-alert@.service, which
-# systemd starts through OnFailure= whenever the bot or its backup fails, including each
-# crash after which systemd restarts the bot. See docs/DEPLOYMENT.md §7.
+# systemd starts through OnFailure= whenever the bot, a backup or a deploy from GitHub fails,
+# including each crash after which systemd restarts the bot. See docs/DEPLOYMENT.md §7.
 #
 # Plain sh and curl, not the bot's Python: it must work when a broken deploy has broken the
 # bot's virtual environment.
@@ -18,20 +18,12 @@ QUIET_MINUTES=10
 STATE_DIR=${STATE_DIR:-/var/lib/checklist-bot-alert}
 LOG_LINES=12
 
-case "${ALERT_CHAT_ID:-}" in
-    "")
-        echo "ALERT_CHAT_ID is not set: alerts are off."
-        exit 0
-        ;;
-    *[!0-9]*)
-        # Not a group either: the log lines can hold other people's lists.
-        echo "ALERT_CHAT_ID must be a person's Telegram ID: digits only." >&2
-        exit 1
-        ;;
-esac
-if [ -z "${BOT_TOKEN:-}" ]; then
-    echo "BOT_TOKEN is not set: cannot send the alert." >&2
-    exit 1
+. "$(dirname "$0")/telegram.sh"
+
+# Before any state is touched: a crash while alerts are off must not count as reported.
+if [ -z "${ALERT_CHAT_ID:-}" ]; then
+    echo "ALERT_CHAT_ID is not set: alerts are off."
+    exit 0
 fi
 
 host=$(uname -n)
@@ -60,17 +52,7 @@ send() {
     logs=$(journalctl --unit="$unit" --lines="$LOG_LINES" --output=cat --no-pager 2>&1 |
         cut -c1-250 | iconv -f UTF-8 -t UTF-8 -c) || true
     printf '%s\n\nLast log lines:\n%s\n\nMore with: journalctl -u %s' "$1" "$logs" "$unit" >"$message"
-    # The URL holds the token, so curl reads it from its config on stdin (printf is a shell
-    # builtin), and the message from a file: a command line is readable by every user. Only
-    # errors that may pass are retried: timeouts, Telegram's 429 and 5xx.
-    if ! response=$(printf 'url = "https://api.telegram.org/bot%s/sendMessage"\n' "$BOT_TOKEN" |
-        curl --silent --show-error --fail-with-body --max-time 20 \
-            --retry 3 --retry-delay 5 --retry-connrefused --config - \
-            --data-urlencode "chat_id=$ALERT_CHAT_ID" --data-urlencode "text@$message"); then
-        printf 'Could not send the alert. Telegram said: %s\n' "$response" >&2
-        return 1
-    fi
-    printf 'Alert about %s sent to %s.\n' "$unit" "$ALERT_CHAT_ID"
+    telegram_send "$message"
 }
 
 stopped_for_good() {

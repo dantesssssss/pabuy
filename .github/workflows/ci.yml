@@ -1,0 +1,39 @@
+# The checks CLAUDE.md asks for before every pull request, on GitHub: on each pull request, each
+# push to develop, and before each deploy (deploy.yml calls this workflow).
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [develop]
+  workflow_call:
+
+permissions:
+  contents: read
+
+# A newer push to a pull request replaces its older run. The workflow's name is part of the
+# group, so a deploy's checks never wait for, or cancel, a run of CI itself.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  checks:
+    name: ruff, mypy, pytest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      # Actions are pinned to a commit: a tag can be moved to other code.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.6" # the uv the server uses (docs/DEPLOYMENT.md §3)
+      # --locked fails if uv.lock no longer matches pyproject.toml: the server installs
+      # uv.lock as it is, so the checks must too. --frozen keeps `uv run` from relocking.
+      - run: uv sync --locked
+      - run: uv run --frozen ruff check .
+      - run: uv run --frozen ruff format --check .
+      - run: uv run --frozen mypy
+      - run: uv run --frozen pytest
