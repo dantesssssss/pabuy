@@ -3,7 +3,7 @@
 import asyncio
 import dataclasses
 from collections.abc import Sequence
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 
 import pytest
 from aiogram import Bot
@@ -16,7 +16,7 @@ from aiogram.exceptions import (
 from aiogram.methods import EditMessageText, SendMessage
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
-from bot_harness import RecordingSession
+from bot_harness import FakeTime, RecordingSession
 from checklist_bot.application.read_models import ListChange
 from checklist_bot.domain.entities import Checklist, ListItem, User
 from checklist_bot.domain.entities.checklist import MAX_LIST_NAME_LENGTH
@@ -27,6 +27,7 @@ from checklist_bot.presentation.telegram.digests import (
     MAX_ATTEMPTS,
     MAX_DIGEST_LINES,
     MAX_MESSAGE_LENGTH,
+    UNDO_WINDOW,
     ChangeDigests,
 )
 from checklist_bot.presentation.telegram.dispatcher import SHUTDOWN_GRACE_SECONDS, create_dispatcher
@@ -38,14 +39,13 @@ SOME_CALL = SendMessage(chat_id=2, text="")
 
 class World:
     def __init__(self, *, blocked: frozenset[int] = frozenset()) -> None:
-        self.now = START
-        self.sleeps: list[float] = []
+        self.time = FakeTime()
         self.session = RecordingSession(blocked=blocked)
         self.bot = Bot("123456:TEST", session=self.session)
-        self.digests = ChangeDigests(clock=lambda: self.now, sleep=self.sleep)
-        self.anna, self.boris, self.carol = (
+        self.digests = ChangeDigests(clock=self.time.clock, sleep=self.time.sleep)
+        self.anna, self.boris, self.carol, self.dave = (
             User.register(telegram_id=n, first_name=name, username=None, now=START)
-            for n, name in ((1, "Anna"), (2, "Boris"), (3, "Carol"))
+            for n, name in ((1, "Anna"), (2, "Boris"), (3, "Carol"), (4, "Dave"))
         )
         self.groceries, self.pantry = (
             Checklist.create(
@@ -53,10 +53,6 @@ class World:
             )
             for name in ("Groceries", "Pantry")
         )
-
-    async def sleep(self, seconds: float) -> None:
-        self.sleeps.append(seconds)
-        await asyncio.sleep(0)
 
     def report(
         self,
@@ -71,6 +67,15 @@ class World:
             notify=list(to) if to is not None else [self.boris],
         )
         self.digests.report(self.bot, change, author, line)
+
+    def item(self, title: str) -> ListItem:
+        return ListItem.create(list_id=self.groceries.id, title=title, position=0, now=START)
+
+    def set_done(self, author: User, item: ListItem, done: bool) -> None:
+        """The author ticks or unticks the item, and Boris is to hear of it."""
+        assert item.set_completed(done, by=author.id, at=START)
+        change = ListChange(checklist=self.groceries, notify=[self.boris])
+        self.digests.report_completion(self.bot, change, author, item)
 
     async def delivered(self) -> None:
         await self.digests.flush()
@@ -93,18 +98,6 @@ class World:
         )
 
 
-def held_world() -> tuple[World, asyncio.Event]:
-    """A world whose pauses last until the event is set: edits wait, first messages do not."""
-    release = asyncio.Event()
-
-    async def held(_: float) -> None:
-        await release.wait()
-
-    w = World()
-    w.digests = ChangeDigests(clock=lambda: w.now, sleep=held)
-    return w, release
-
-
 @pytest.fixture
 def w() -> World:
     return World()
@@ -114,7 +107,7 @@ async def test_an_authors_changes_grow_one_message(w: World) -> None:
     w.report(w.anna, "☑ ticked off Milk")
     assert w.calls() == []  # reporting returns before anything is sent
     await w.delivered()
-    w.now += DIGEST_PAUSE - timedelta(seconds=1)
+    w.time.now = DIGEST_PAUSE - 1  # Milk was ticked at 0 s
     w.report(w.anna, "➕ added Eggs")
     await w.delivered()
 
@@ -123,7 +116,122 @@ async def test_an_authors_changes_grow_one_message(w: World) -> None:
         "See the whole list with /lists."
     ]
     assert w.calls() == ["SendMessage", "EditMessageText"]
-    assert w.sleeps == [EDIT_INTERVAL]  # edits are spaced out
+
+
+async def test_each_change_waits_out_its_own_undo_window_and_edits_are_spaced_out(
+    w: World,
+) -> None:
+    w.report(w.anna, "☑ ticked off Milk")  # at 0 s
+    w.time.now += 0.5
+    w.report(w.anna, "☑ ticked off Eggs")  # at 0.5 s
+    await w.delivered()
+
+    # Milk goes out at 2 s, without Eggs, which could still be taken back then. Eggs is past
+    # undoing at 2.5 s, but its edit waits until a second after the message was sent.
+    assert w.calls() == ["SendMessage", "EditMessageText"]
+    assert w.time.sleeps == [UNDO_WINDOW - 0.5, EDIT_INTERVAL]
+    [digest] = w.chat(w.boris)
+    assert "Milk\n☑ ticked off Eggs" in digest
+
+
+@pytest.mark.parametrize("ticked_first", [True, False])
+async def test_a_tick_set_back_within_the_undo_window_reaches_no_one(
+    w: World, ticked_first: bool
+) -> None:
+    milk = w.item("Milk")
+    if not ticked_first:
+        milk.set_completed(True, by=w.anna.id, at=START)  # Anna unticks it by mistake
+    w.time.stop()
+    w.set_done(w.anna, milk, ticked_first)
+    await asyncio.sleep(0)  # the delivery starts, and waits out the undo window
+    # Carol taps it too, on a list that still shows it as it was: that changes nothing.
+    nothing_changed = ListChange(checklist=w.groceries, notify=[])
+    w.digests.report_completion(w.bot, nothing_changed, w.carol, milk)
+    w.time.now += UNDO_WINDOW - 0.1
+    w.set_done(w.anna, milk, not ticked_first)
+    w.time.start()
+    await w.delivered()
+
+    assert w.calls() == []
+
+
+async def test_only_the_change_set_back_is_dropped(w: World) -> None:
+    milk, bread = w.item("Milk"), w.item("Bread")
+    w.report(w.anna, "➕ added Bread")
+    w.set_done(w.anna, milk, True)
+    w.set_done(w.anna, bread, True)
+    w.set_done(w.anna, milk, False)
+    w.set_done(w.anna, milk, True)  # meant it after all
+    await w.delivered()
+
+    [digest] = w.chat(w.boris)
+    assert ":\n➕ added Bread\n☑ ticked off Bread\n☑ ticked off Milk\n\n" in digest
+
+
+@pytest.mark.parametrize("gone_out", [True, False])
+async def test_a_tick_set_back_after_the_undo_window_is_reported(w: World, gone_out: bool) -> None:
+    milk = w.item("Milk")
+    w.set_done(w.anna, milk, True)
+    if gone_out:
+        await w.delivered()
+    else:
+        w.time.now += UNDO_WINDOW  # its delivery is late, say Telegram asked to wait
+    w.set_done(w.anna, milk, False)
+    await w.delivered()
+
+    [digest] = w.chat(w.boris)
+    assert "☑ ticked off Milk\n☐ unticked Milk" in digest
+
+
+async def test_only_the_author_takes_a_tick_back_and_only_before_anyone_else_changes_it(
+    w: World,
+) -> None:
+    milk = w.item("Milk")
+    w.set_done(w.anna, milk, True)
+    w.set_done(w.carol, milk, False)  # Carol's own change, which takes nothing back
+    w.set_done(w.dave, milk, True)
+    w.set_done(w.anna, milk, False)  # unticks Dave's tick: a change, not a take-back
+    await w.delivered()
+
+    annas, carols, daves = w.chat(w.boris)
+    assert "☑ ticked off Milk\n☐ unticked Milk" in annas
+    assert "☐ unticked Milk" in carols
+    assert "☑ ticked off Milk" in daves
+
+
+async def test_a_tick_is_taken_back_even_from_a_message_that_just_filled_up(w: World) -> None:
+    milk = w.item("Milk")
+    for n in range(MAX_DIGEST_LINES - 1):
+        w.report(w.anna, f"line {n}")
+    w.set_done(w.anna, milk, True)  # the last line that fits
+    w.report(w.anna, "➕ added Bread")  # starts a new message
+    w.set_done(w.anna, milk, False)
+    await w.delivered()
+
+    full, new = w.chat(w.boris)
+    assert "Milk" not in full + new
+    assert "Bread" in new
+
+
+async def test_what_failed_deliveries_left_goes_out_even_if_the_next_change_is_taken_back(
+    w: World,
+) -> None:
+    w.session.errors[SendMessage] = [
+        TelegramNetworkError(method=SOME_CALL, message="Request timeout error")
+        for _ in range(MAX_ATTEMPTS)
+    ]
+    milk, bread = w.item("Milk"), w.item("Bread")
+    w.set_done(w.anna, milk, True)
+    w.time.at(4, lambda: w.report(w.anna, "➕ added Eggs"))
+    w.time.at(5.5, lambda: w.set_done(w.anna, bread, True))
+    await w.delivered()  # tries at 2, 3 and 6 s fail, while Bread is in its undo window
+    assert w.chat(w.boris) == []
+
+    w.set_done(w.anna, bread, False)  # Anna's next change only takes Bread back
+    await w.delivered()
+
+    [digest] = w.chat(w.boris)
+    assert ":\n☑ ticked off Milk\n➕ added Eggs\n\n" in digest
 
 
 async def test_a_burst_of_changes_goes_out_in_one_edit(w: World) -> None:
@@ -156,7 +264,7 @@ async def test_each_author_and_each_list_get_their_own_message(w: World) -> None
 async def test_a_pause_starts_a_new_message(w: World) -> None:
     w.report(w.anna, "☑ ticked off Milk")
     await w.delivered()
-    w.now += DIGEST_PAUSE + timedelta(seconds=1)
+    w.time.now += DIGEST_PAUSE + 1
     w.report(w.anna, "☑ ticked off Eggs")
     await w.delivered()
 
@@ -165,10 +273,13 @@ async def test_a_pause_starts_a_new_message(w: World) -> None:
     assert "Milk" not in later
 
 
-async def test_a_full_message_starts_a_new_one(w: World) -> None:
+@pytest.mark.parametrize("in_one_burst", [False, True])
+async def test_a_full_message_starts_a_new_one(w: World, in_one_burst: bool) -> None:
     for n in range(MAX_DIGEST_LINES + 1):
         w.report(w.anna, f"line {n}")
-        await w.delivered()
+        if not in_one_burst:
+            await w.delivered()
+    await w.delivered()
 
     full, overflow = w.chat(w.boris)
     assert full.count("\nline ") == MAX_DIGEST_LINES
@@ -206,7 +317,7 @@ async def test_a_rate_limited_edit_waits_as_told_and_still_goes_out(w: World) ->
 
     [digest] = w.chat(w.boris)
     assert "Milk\n☑ ticked off Eggs" in digest
-    assert 3 in w.sleeps
+    assert 3 in w.time.sleeps
 
 
 async def test_network_trouble_and_garbled_responses_are_retried(w: World) -> None:
@@ -220,7 +331,7 @@ async def test_network_trouble_and_garbled_responses_are_retried(w: World) -> No
 
     [digest] = w.chat(w.boris)
     assert "☑ ticked off Milk" in digest
-    assert w.sleeps == [EDIT_INTERVAL, 2 * EDIT_INTERVAL]
+    assert w.time.sleeps == [UNDO_WINDOW, EDIT_INTERVAL, 2 * EDIT_INTERVAL]
 
 
 async def test_after_repeated_failures_the_lines_wait_for_the_next_change(w: World) -> None:
@@ -293,23 +404,26 @@ async def test_members_who_blocked_the_bot_are_skipped_until_the_author_pauses()
     [digest] = w.chat(w.carol)
     assert "Milk\n☑ ticked off Eggs" in digest
 
-    w.now += DIGEST_PAUSE + timedelta(seconds=1)
+    w.time.now += DIGEST_PAUSE + 1
     w.report(w.anna, "☑ ticked off Rice", to=[w.boris, w.carol])
     await w.delivered()
 
     assert w.sends_to(w.boris) == 2  # after a pause, Boris may have unblocked it
 
 
-async def test_someone_who_left_a_list_hears_nothing_more_that_was_pending_about_it() -> None:
-    w, release = held_world()
+async def test_someone_who_left_a_list_hears_nothing_more_that_was_pending_about_it(
+    w: World,
+) -> None:
     w.report(w.anna, "☑ ticked off Milk", to=[w.boris, w.carol])
     w.report(w.anna, "➕ added Rice", checklist=w.pantry)
     await w.delivered()
-    w.report(w.anna, "☑ ticked off Eggs", to=[w.boris, w.carol])  # the edits wait
+    w.time.stop()
+    w.report(w.anna, "☑ ticked off Eggs", to=[w.boris, w.carol])
     w.report(w.anna, "➕ added Jam", checklist=w.pantry)
+    await asyncio.sleep(0)  # the deliveries start, and wait out the undo window
 
     w.digests.forget(w.groceries.id, w.boris)
-    release.set()
+    w.time.start()
     await w.delivered()
 
     groceries, pantry = w.chat(w.boris)
@@ -326,16 +440,17 @@ async def test_someone_who_left_a_list_hears_nothing_more_that_was_pending_about
     assert "Milk" not in latest
 
 
-async def test_a_deleted_list_takes_everything_pending_about_it_along() -> None:
-    w, release = held_world()
+async def test_a_deleted_list_takes_everything_pending_about_it_along(w: World) -> None:
     w.report(w.anna, "☑ ticked off Milk", to=[w.boris, w.carol])
     w.report(w.carol, "☑ ticked off Rice")
     await w.delivered()
+    w.time.stop()
     w.report(w.anna, "☑ ticked off Eggs", to=[w.boris, w.carol])
     w.report(w.carol, "☑ ticked off Jam")
+    await asyncio.sleep(0)  # the deliveries start, and wait out the undo window
 
     w.digests.forget(w.groceries.id)
-    release.set()
+    w.time.start()
     await w.delivered()
 
     assert w.calls() == ["SendMessage"] * 3
@@ -348,17 +463,11 @@ async def test_no_one_to_tell_sends_nothing(w: World) -> None:
     assert w.calls() == []
 
 
-async def test_at_shutdown_deliveries_get_a_grace_period_and_then_stop() -> None:
-    stuck = asyncio.Event()
-
-    async def never_done(_: float) -> None:
-        await stuck.wait()
-
-    w = World()
-    w.digests = ChangeDigests(clock=lambda: w.now, sleep=never_done)
+async def test_at_shutdown_deliveries_get_a_grace_period_and_then_stop(w: World) -> None:
     w.report(w.anna, "☑ ticked off Milk")
-    await w.delivered()  # the first message needs no pause
-    w.report(w.anna, "☑ ticked off Eggs")  # its edit waits for the pause
+    await w.delivered()
+    w.time.stop()  # Eggs's undo window lasts longer than the grace period
+    w.report(w.anna, "☑ ticked off Eggs")
 
     await asyncio.wait_for(w.digests.flush(grace=0.01), timeout=1)
 

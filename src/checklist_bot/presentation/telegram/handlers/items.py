@@ -21,7 +21,6 @@ from checklist_bot.presentation.telegram.texts import (
     OPEN_A_LIST_FIRST,
     added_line,
     checklist_text,
-    completion_line,
     removed_line,
 )
 
@@ -79,7 +78,7 @@ async def set_item_done(
     change, item = await checklist_service.set_item_completed(
         actor=current_user, item_id=callback_data.item_id, completed=callback_data.done
     )
-    change_digests.report(bot, change, current_user, completion_line(item))
+    change_digests.report_completion(bot, change, current_user, item)
     await show_checklist(
         callback,
         state,

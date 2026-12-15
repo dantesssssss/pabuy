@@ -8,6 +8,7 @@ from aiogram.types import User as TelegramUser
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from bot_harness import ANNA, BORIS, CAROL, BotHarness, Calls
+from checklist_bot.presentation.telegram.keyboards.checklists import SetItemDone
 from checklist_bot.presentation.telegram.keyboards.members import LeaveList
 from checklist_bot.presentation.telegram.texts import OPEN_A_LIST_FIRST
 
@@ -39,7 +40,7 @@ async def invite_link(owner: BotHarness) -> str:
 async def join(
     session_factory: SessionFactory, owner: BotHarness, guest_user: TelegramUser = BORIS
 ) -> BotHarness:
-    guest = BotHarness(session_factory, guest_user, digests=owner.digests)
+    guest = BotHarness(session_factory, guest_user, alongside=owner)
     await guest.send(f"/start {await invite_link(owner)}")
     await guest.tap("✅ Join")
     return guest
@@ -316,6 +317,28 @@ async def test_the_other_members_see_a_trips_changes_in_one_message(
     await boris.send("Mine")
     await boris.send("Call mum")
     assert boris.sent_to(ANNA) == ["👥 Boris joined <b>Groceries</b>."]
+
+
+async def test_a_tick_taken_back_at_once_reaches_no_one(session_factory: SessionFactory) -> None:
+    anna = await anna_with_groceries(session_factory)
+    tick_milk = anna.button_data("☐ Milk")
+    await join(session_factory, anna)
+    untick_milk = SetItemDone.unpack(tick_milk).model_copy(update={"done": False}).pack()
+
+    async with anna.at_once():  # a tap on the wrong row, and another to set it back
+        await anna.tap_data(tick_milk)
+        await anna.tap_data(untick_milk)
+
+    assert anna.sent_to(BORIS) == []
+
+    async with anna.at_once():
+        await anna.tap_data(tick_milk)
+        await anna.tap_data(untick_milk)
+        await anna.tap_data(tick_milk)
+
+    assert anna.sent_to(BORIS) == [
+        "✏️ @anna changed 🛒 <b>Groceries</b>:\n☑ ticked off Milk\n\nSee the whole list with /lists."
+    ]
 
 
 async def test_the_others_are_told_even_when_the_reply_to_the_author_fails(

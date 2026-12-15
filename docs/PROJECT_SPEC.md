@@ -88,8 +88,9 @@ FR-9 to FR-15 are **implemented**.
   refreshed or they are notified. *Implemented* as notices: membership changes (joined,
   left, removed, list deleted) send a notice to the people affected, and item changes and
   renames go to the other members as one message per author and list, updated while the
-  author keeps going (TELEGRAM_INTEGRATION.md §7). Open list messages are not edited; a
-  member sees the current list when they open it again.
+  author keeps going (TELEGRAM_INTEGRATION.md §7). Each change goes out 2 seconds after it
+  is made, so an item ticked and unticked again within them is not reported. Open list
+  messages are not edited; a member sees the current list when they open it again.
 - **FR-15** The owner can remove a member; an editor can leave. Both ask for confirmation.
 
 ### 3.3 Telegram interface
@@ -185,3 +186,5 @@ Candidates, not commitments:
 - *Who is told about membership changes* (2026-12-14): the other members when someone joins
   or leaves, the removed member when removed, and all other members when a list is deleted.
   Notices are best effort: a member who blocked the bot is skipped.
+- *Mistaken taps* (2026-12-15): a change reaches the other members 2 seconds after it is
+  made. Ticking an item and unticking it again within them (or the reverse) tells no one.
