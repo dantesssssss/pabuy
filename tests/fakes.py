@@ -6,11 +6,20 @@ as with the real ones.
 
 from collections.abc import Sequence
 from dataclasses import replace
-from datetime import datetime
+from datetime import date, datetime
 from uuid import UUID
 
 from checklist_bot.application.read_models import ChecklistSummary
-from checklist_bot.domain.entities import Checklist, Invitation, ListItem, ListMember, User
+from checklist_bot.domain.entities import (
+    Checklist,
+    Invitation,
+    Leaflet,
+    ListItem,
+    ListMember,
+    Offer,
+    User,
+)
+from checklist_bot.domain.enums import Store
 
 
 class FakeUnitOfWork:
@@ -161,3 +170,50 @@ class FakeInvitationRepository:
             return False
         self.invitations[invitation.id] = replace(invitation)
         return True
+
+
+class FakeDealRepository:
+    def __init__(self) -> None:
+        self.leaflets: dict[UUID, Leaflet] = {}
+        self.offers: dict[UUID, Offer] = {}
+
+    async def leaflets_of(self, store: Store) -> dict[str, Leaflet]:
+        return {
+            leaflet.source_id: replace(leaflet)
+            for leaflet in self.leaflets.values()
+            if leaflet.store is store
+        }
+
+    async def offers_of(self, leaflet_id: UUID) -> list[Offer]:
+        return [replace(o) for o in self.offers.values() if o.leaflet_id == leaflet_id]
+
+    async def save_leaflet(self, leaflet: Leaflet, offers: Sequence[Offer]) -> None:
+        self.leaflets[leaflet.id] = replace(leaflet)
+        for offer in offers:
+            self.offers[offer.id] = replace(offer)
+
+    async def delete_expired(self, *, before: date) -> int:
+        running = {
+            offer.leaflet_id for offer in self.offers.values() if offer.valid_until >= before
+        }
+        ended = [
+            leaflet.id
+            for leaflet in self.leaflets.values()
+            if leaflet.valid_until < before and leaflet.id not in running
+        ]
+        for leaflet_id in ended:
+            del self.leaflets[leaflet_id]
+        self.offers = {
+            offer.id: offer for offer in self.offers.values() if offer.leaflet_id not in ended
+        }
+        return len(ended)
+
+    def leaflet(self, source_id: str) -> Leaflet:
+        [leaflet] = [
+            leaflet for leaflet in self.leaflets.values() if leaflet.source_id == source_id
+        ]
+        return leaflet
+
+    def saved_offers(self, source_id: str) -> list[Offer]:
+        leaflet_id = self.leaflet(source_id).id
+        return [offer for offer in self.offers.values() if offer.leaflet_id == leaflet_id]

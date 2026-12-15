@@ -76,6 +76,17 @@ main() {
     sudo systemctl enable --quiet checklist-bot.service checklist-bot-backup.timer \
         checklist-bot-deploy.timer
     sudo systemctl start checklist-bot-backup.timer checklist-bot-deploy.timer
+    # Deal search's daily job, if this version has it. Going back to an older version must not
+    # leave its timer behind: the older code would take `checklist-bot deals` for the bot and
+    # start a second one.
+    if [ -e deploy/checklist-bot-deals.timer ]; then
+        sudo systemctl enable --quiet --now checklist-bot-deals.timer
+    elif [ -e /etc/systemd/system/checklist-bot-deals.timer ]; then
+        sudo systemctl disable --quiet --now checklist-bot-deals.timer
+        sudo rm -f /etc/systemd/system/checklist-bot-deals.service \
+            /etc/systemd/system/checklist-bot-deals.timer
+        sudo systemctl daemon-reload
+    fi
     sudo systemctl restart checklist-bot.service
 
     sleep 5

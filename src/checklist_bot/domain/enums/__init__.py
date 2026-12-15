@@ -19,4 +19,14 @@ class MemberRole(StrEnum):
     EDITOR = "EDITOR"
 
 
-__all__ = ["ListType", "MemberRole"]
+class Store(StrEnum):
+    """A chain whose leaflets deal search reads."""
+
+    LIDL = "LIDL"
+    BIEDRONKA = "BIEDRONKA"
+    AUCHAN = "AUCHAN"
+    ROSSMANN = "ROSSMANN"
+    HEBE = "HEBE"
+
+
+__all__ = ["ListType", "MemberRole", "Store"]

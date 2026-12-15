@@ -8,7 +8,7 @@ from enum import StrEnum
 from functools import lru_cache
 from typing import Literal
 
-from pydantic import SecretStr, field_validator
+from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 type LogLevel = Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"]
@@ -40,6 +40,11 @@ class Settings(DatabaseSettings):
     bot_token: SecretStr
     log_level: LogLevel = "INFO"
     environment: Environment = Environment.DEVELOPMENT
+    # Deal search (`checklist-bot deals`). No key: deal search is off.
+    gemini_api_key: SecretStr | None = None
+    gemini_model: str = Field(default="gemini-3.5-flash-lite", pattern=r"^[a-z0-9][a-z0-9.-]*$")
+    # Spacing between requests, for the free tier's per-minute limit.
+    gemini_min_interval_seconds: float = Field(default=4.0, ge=0, le=600)
 
     @field_validator("bot_token")
     @classmethod
@@ -51,6 +56,18 @@ class Settings(DatabaseSettings):
             msg = "must look like 123456789:AAE..., the token @BotFather gave you"
             raise ValueError(msg)
         return value
+
+    @field_validator("gemini_api_key", mode="before")
+    @classmethod
+    def _blank_key_means_off(cls, value: object) -> object:
+        """``GEMINI_API_KEY=`` in an env file turns deal search off rather than failing."""
+        return None if isinstance(value, str) and not value.strip() else value
+
+    @field_validator("gemini_model", mode="before")
+    @classmethod
+    def _bare_model_name(cls, value: object) -> object:
+        """Google's model list writes ``models/gemini-…``; the API path wants the bare name."""
+        return value.strip().removeprefix("models/") if isinstance(value, str) else value
 
     @field_validator("log_level", mode="before")
     @classmethod

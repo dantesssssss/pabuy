@@ -1,0 +1,66 @@
+"""ORM models for ``leaflets`` and ``offers`` (deal search).
+
+Validity dates are ``DATE`` columns holding Polish calendar dates, as leaflets print them,
+not UTC instants (see docs/DATABASE.md §1). SQLite stores them as ISO text, which compares
+in date order.
+"""
+
+from datetime import date, datetime
+from uuid import UUID
+
+from sqlalchemy import Boolean, CheckConstraint, Date, Enum, ForeignKey, Index, Integer, String
+from sqlalchemy.orm import Mapped, mapped_column
+
+from checklist_bot.domain.enums import Store
+from checklist_bot.infrastructure.persistence.models.base import Base
+from checklist_bot.infrastructure.persistence.models.types import UtcDateTime
+
+
+def _store_column() -> Mapped[Store]:
+    return mapped_column(
+        Enum(Store, name="store", native_enum=False, create_constraint=True, length=16)
+    )
+
+
+class LeafletModel(Base):
+    __tablename__ = "leaflets"
+    __table_args__ = (
+        CheckConstraint("valid_from <= valid_until", name="valid_range"),
+        CheckConstraint("pages_read >= 0", name="pages_read_not_negative"),
+    )
+
+    id: Mapped[UUID] = mapped_column(primary_key=True)
+    store: Mapped[Store] = _store_column()
+    source_id: Mapped[str] = mapped_column(String(64), unique=True)
+    title: Mapped[str] = mapped_column(String(200))
+    source_url: Mapped[str] = mapped_column(String(500))
+    valid_from: Mapped[date] = mapped_column(Date)
+    valid_until: Mapped[date] = mapped_column(Date)
+    imported_at: Mapped[datetime] = mapped_column(UtcDateTime)
+    pages_read: Mapped[int] = mapped_column(Integer)
+    finished: Mapped[bool] = mapped_column(Boolean)
+
+
+class OfferModel(Base):
+    __tablename__ = "offers"
+    __table_args__ = (
+        CheckConstraint("valid_from <= valid_until", name="valid_range"),
+        CheckConstraint("price_grosze IS NOT NULL OR promo IS NOT NULL", name="price_or_promo"),
+        # Deal search reads a store's offers that are still running.
+        Index("ix_offers_store_valid_until", "store", "valid_until"),
+    )
+
+    id: Mapped[UUID] = mapped_column(primary_key=True)
+    # Indexed: deleting an ended leaflet cascades through it.
+    leaflet_id: Mapped[UUID] = mapped_column(
+        ForeignKey("leaflets.id", ondelete="CASCADE"), index=True
+    )
+    store: Mapped[Store] = _store_column()
+    product: Mapped[str] = mapped_column(String(200))
+    price_grosze: Mapped[int | None] = mapped_column(Integer)
+    regular_price_grosze: Mapped[int | None] = mapped_column(Integer)
+    promo: Mapped[str | None] = mapped_column(String(200))
+    conditions: Mapped[str | None] = mapped_column(String(200))
+    valid_from: Mapped[date] = mapped_column(Date)
+    valid_until: Mapped[date] = mapped_column(Date)
+    page: Mapped[int] = mapped_column(Integer)

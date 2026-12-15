@@ -1,0 +1,124 @@
+"""Leaflets and offers read from them: what is kept, cut, replaced or refused."""
+
+from datetime import UTC, date, datetime
+
+import pytest
+
+from checklist_bot.domain.entities import Leaflet, Offer
+from checklist_bot.domain.entities.deals import MAX_PRODUCT_LENGTH, store_date
+from checklist_bot.domain.enums import Store
+from checklist_bot.domain.exceptions import InvalidLeafletDataError
+
+NOW = datetime(2026, 12, 15, 5, 0, tzinfo=UTC)
+
+
+def leaflet(
+    valid_from: date = date(2026, 12, 14), valid_until: date = date(2026, 12, 16)
+) -> Leaflet:
+    return Leaflet.create(
+        store=Store.LIDL,
+        source_id="01a26d91-aaeb-79db-850e-f6910b53f28d",
+        title="To się opłaca",
+        source_url="https://www.gazetkowo.pl/gazetki-promocyjne/spozywcze/lidl/x",
+        valid_from=valid_from,
+        valid_until=valid_until,
+        now=NOW,
+    )
+
+
+def offer(**changes: object) -> Offer:
+    fields: dict[str, object] = {
+        "product": "Masło Ekstra 200 g",
+        "price_grosze": 299,
+        "regular_price_grosze": 599,
+        "promo": "-50%",
+        "conditions": "z kartą Moja Biedronka",
+        "valid_from": None,
+        "valid_until": None,
+        "page": 4,
+    } | changes
+    return Offer.create(leaflet=leaflet(), **fields)  # type: ignore[arg-type]
+
+
+def test_store_dates_are_polish_calendar_dates() -> None:
+    """23:30 UTC on the 14th is already the 15th in Warsaw, where the leaflets' days are."""
+    assert store_date(datetime(2026, 12, 14, 23, 30, tzinfo=UTC)) == date(2026, 12, 15)
+    assert store_date(datetime(2026, 7, 14, 21, 59, tzinfo=UTC)) == date(2026, 7, 14)
+
+
+def test_a_leaflet_that_ends_before_it_starts_is_refused() -> None:
+    with pytest.raises(InvalidLeafletDataError):
+        leaflet(valid_from=date(2026, 12, 16), valid_until=date(2026, 12, 14))
+
+
+def test_an_offer_without_dates_runs_as_long_as_its_leaflet() -> None:
+    made = offer()
+
+    assert (made.valid_from, made.valid_until) == (date(2026, 12, 14), date(2026, 12, 16))
+    assert made.store is Store.LIDL
+
+
+def test_an_offer_may_run_past_its_leaflet() -> None:
+    """A week's milk price printed in a three-day leaflet."""
+    made = offer(valid_from=date(2026, 12, 14), valid_until=date(2026, 12, 20))
+
+    assert made.valid_until == date(2026, 12, 20)
+
+
+@pytest.mark.parametrize(
+    ("start", "end"),
+    [
+        (date(2025, 12, 14), date(2025, 12, 16)),  # the year misread
+        (date(2026, 12, 16), date(2026, 12, 14)),  # ends before it starts
+    ],
+)
+def test_implausible_offer_dates_fall_back_to_the_leaflets(start: date, end: date) -> None:
+    made = offer(valid_from=start, valid_until=end)
+
+    assert (made.valid_from, made.valid_until) == (date(2026, 12, 14), date(2026, 12, 16))
+
+
+def test_texts_are_normalised_and_cut_to_fit() -> None:
+    made = offer(product="  Masło\n Ekstra " + "x" * 300, promo="  ", conditions=" z  kartą ")
+
+    assert made.product.startswith("Masło Ekstra x")
+    assert len(made.product) == MAX_PRODUCT_LENGTH
+    assert made.product.endswith("…")
+    assert made.promo is None
+    assert made.conditions == "z kartą"
+
+
+@pytest.mark.parametrize("price", [0, -100, 100_000_001])
+def test_an_impossible_price_counts_as_no_price(price: int) -> None:
+    assert offer(price_grosze=price).price_grosze is None
+
+
+def test_an_offer_needs_a_price_or_a_promotion() -> None:
+    assert offer(price_grosze=None, promo="1+1 gratis").price_grosze is None
+
+    with pytest.raises(InvalidLeafletDataError):
+        offer(price_grosze=None, promo=None)
+
+
+def test_an_offer_needs_a_product_name() -> None:
+    with pytest.raises(InvalidLeafletDataError):
+        offer(product=" \n ")
+
+
+def test_the_same_offer_printed_twice_has_one_key() -> None:
+    teaser = offer(product="MASŁO Ekstra 200 g", page=1)
+    inside = offer(product="Masło ekstra 200 g", page=4)
+    other_price = offer(price_grosze=349)
+
+    assert teaser.duplicate_key == inside.duplicate_key
+    assert teaser.duplicate_key != other_price.duplicate_key
+
+
+def test_reading_progress_only_moves_forward() -> None:
+    read = leaflet()
+    read.read_through(4)
+    read.read_through(8)
+
+    assert (read.pages_read, read.finished) == (8, False)
+    with pytest.raises(InvalidLeafletDataError):
+        read.read_through(4)

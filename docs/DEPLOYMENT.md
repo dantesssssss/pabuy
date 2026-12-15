@@ -14,7 +14,7 @@ Server always has, only reads GitHub's answers for deploys from GitHub.
 | Configuration, with the bot token | `/etc/checklist-bot/env` (mode `600`) | root |
 | The SQLite database | `/var/lib/checklist-bot/checklist_bot.db` | `checklist-bot` |
 | Backups, daily and before every deploy | `/var/lib/checklist-bot/backups/` | `checklist-bot` |
-| The service, the backup and deploy jobs and their timers, the failure alert | `deploy/*.service`, `deploy/*.timer`, installed into `/etc/systemd/system` | root |
+| The service, the backup, deploy and deals jobs and their timers, the failure alert | `deploy/*.service`, `deploy/*.timer`, installed into `/etc/systemd/system` | root |
 | When the bot last crashed, and when that was reported | `/var/lib/checklist-bot-alert/` | `checklist-bot` |
 | The GitHub repository to deploy from (its ID), and the last deploy request handled | `/var/lib/checklist-bot-deploy/` | your admin user |
 | Logs | the systemd journal: `journalctl -u checklist-bot` | |
@@ -33,6 +33,16 @@ every 10 seconds, including a wrong `DATABASE_URL`, which makes the migration st
 
 No port needs to be open: long polling only makes outgoing HTTPS requests to
 `api.telegram.org`, and deploys are fetched from GitHub, never pushed to the server (§4).
+
+**Deal search.** Every morning at about 06:00 Polish time `checklist-bot-deals.timer` runs
+`checklist-bot deals` once, as the bot's user and in the same sandbox. It reads the new
+leaflets of Lidl, Biedronka, Auchan, Rossmann and Hebe from `www.gazetkowo.pl` (page images
+from `cdn1.promotons.com`), has Gemini read their grocery offers
+(`generativelanguage.googleapis.com`), stores them in the same database and exits. It
+needs `GEMINI_API_KEY`; without one it logs "Deal search is off" and does nothing. A missed
+run (the VM was off) runs at the next boot. If a store or a leaflet cannot be read, the job
+still imports the rest, then fails, which sends an alert (§7). Running out of the free
+tier's daily Gemini quota is not a failure: the rest waits for the next morning.
 
 ## 2. Before you start
 
@@ -89,7 +99,8 @@ Run these on the VM (`ssh azureuser@<vm-public-ip>`), as your admin user.
 
    The template already points `DATABASE_URL` into `/var/lib/checklist-bot`, the only place
    the service may write, and sets `ENVIRONMENT=production`. Set `ALERT_CHAT_ID` once the
-   bot runs (§7).
+   bot runs (§7). For deal search, set `GEMINI_API_KEY` to a key from
+   <https://aistudio.google.com/apikey> (the free tier is enough), or leave it empty.
 
 5. **Moving data from your computer** (only if you have real lists there). Stop the bot on
    your computer first, then copy its database through your home directory on the VM,
@@ -168,7 +179,8 @@ version. If a later step fails, the script says so and prints the command that g
 The shell reads `update.sh` before the checkout, so a deploy, from GitHub too, runs the
 steps of the version already on the server. When a change edits `update.sh` itself, run
 `update.sh HEAD` by hand afterwards: it deploys the same version again, with the new steps. The units it installs are whatever
-`deploy/` holds, so a new unit needs no second run.
+`deploy/` holds, so a new unit needs no second run. Going back to a version without deal
+search removes its daily job.
 
 **Rolling back.** Run **Deploy** from an older tag: *Use workflow from* lists the tags. By
 hand, `update.sh <commit-or-tag>` does the same. If the version
@@ -183,10 +195,17 @@ systemctl status checklist-bot                    # running? since when?
 journalctl -u checklist-bot -f                    # follow the log
 journalctl -u checklist-bot --since today         # today's log
 journalctl -u checklist-bot-deploy -n 30          # the last deploys from GitHub
+journalctl -u checklist-bot-deals --since today   # what this morning's leaflet import did
+sudo systemctl start checklist-bot-deals          # import new leaflets now (waits until done)
 sudo systemctl restart checklist-bot              # restart, e.g. after changing the configuration
 sudo nano /etc/checklist-bot/env                  # change a setting (restart afterwards)
 systemctl list-timers checklist-bot-backup.timer  # when the next backup runs
+systemctl list-timers checklist-bot-deals.timer   # when the next leaflet import runs
 ```
+
+To turn deal search on later, set `GEMINI_API_KEY` in `/etc/checklist-bot/env`. The next
+morning's run reads every current leaflet, a few hundred Gemini requests. On the free tier
+that can take two or three mornings, as each stops at the daily quota.
 
 ## 6. Backups
 
@@ -227,7 +246,7 @@ restored database.
 
 ## 7. Failure alerts
 
-When the bot, a backup or a deploy from GitHub fails, the bot messages you on Telegram, with
+When the bot, a backup, a deploy from GitHub or the leaflet import fails, the bot messages you on Telegram, with
 the failure and the last lines of its log. `OnFailure=` in those units starts
 `checklist-bot-alert@.service`, which runs `deploy/alert.sh`. That is plain `sh` and `curl`, not the bot's Python, so it
 still works when a broken deploy has broken the bot's environment.
@@ -298,6 +317,16 @@ journalctl -u 'checklist-bot-alert@*' -n 5     # what the alert did
   change.
 - The deploy job runs as your admin user, without a sandbox, because `update.sh` needs
   `sudo`, as when you deploy by hand.
+- The Gemini API key, like the bot token, lives only in `/etc/checklist-bot/env`. It goes
+  to Google in a request header, never in a URL, and nothing logs it: a refused request is
+  reported by Google's status and message only, with any key in that message blanked. The
+  bot and the deploy job have it in their environment too, unused, because they read the
+  same file; the backup job and `update.sh` run without it.
+- The leaflet import fetches only HTTPS URLs on `www.gazetkowo.pl` and
+  `cdn1.promotons.com`, without following redirects, with a size limit on every response,
+  although the leaflet pages name the image addresses. What it sends to Gemini is leaflet
+  pages, public already, never anything from users' lists. On the free tier Google may use
+  what it receives to improve its products.
 - The VM accepts SSH from your IP only, with the key Azure set up. The bot needs no
   inbound ports.
 - Ubuntu installs security updates automatically (`unattended-upgrades`). Reboot when
@@ -315,6 +344,7 @@ journalctl -u 'checklist-bot-alert@*' -n 5     # what the alert did
 | You ran Deploy, but no "✅ Deployed" arrived | The Actions run shows whether the checks failed; then nothing was asked for. Otherwise `journalctl -u checklist-bot-deploy` on the server says why: GitHub out of reach (asked again at every check), or "Running as root" when `update.sh` has not set the deploy job's user yet (run `update.sh HEAD`). A failed deploy sends an alert instead. |
 | `update.sh` says `uv: not found` | Open a new SSH session after installing uv, or run `source "$HOME/.local/bin/env"`. |
 | `update.sh` says to run it as the admin user | Run it without `sudo`; it calls `sudo` itself where needed. |
+| The leaflet import failed, or imported nothing | `journalctl -u checklist-bot-deals --since today` says why, one line per store or leaflet: gazetkowo.pl unreachable or changed ("no leaflet list", "no page list": the site's layout changed and `infrastructure/deals/gazetkowo.py` needs updating), or Gemini refusing ("HTTP 400 … API key not valid": check `GEMINI_API_KEY`). "HTTP 503 … high demand": the free tier was overloaded for minutes on end, nothing to fix; what was read is kept and the next morning reads on. "Deal search is off": no key is set. "stopped at Gemini's daily quota" is expected while the first import catches up. No `checklist-bot-deals.timer` in `systemctl list-timers`: run `update.sh HEAD` once (§4). |
 | A failure sent no alert | `journalctl -u 'checklist-bot-alert@*'` says why: `ALERT_CHAT_ID` not set, Telegram unreachable, or "chat not found" (that person never pressed Start in the bot). |
 
 ## 10. Why systemd and not Docker

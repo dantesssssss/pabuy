@@ -42,7 +42,7 @@ main() {
     # check. Pressing Deploy again asks again.
     printf '%s\n' "$id" >"$state_dir/deployment"
     echo "Deployment $id asks for $commit: deploying it."
-    env -u BOT_TOKEN "$app_dir/deploy/update.sh" "$commit"
+    env -u BOT_TOKEN -u GEMINI_API_KEY "$app_dir/deploy/update.sh" "$commit"
 
     message=$(mktemp)
     trap 'rm -f "$message"' EXIT

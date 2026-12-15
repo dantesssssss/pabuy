@@ -1,0 +1,81 @@
+"""Ports for deal search: where leaflets come from and what reads offers from their pages.
+
+Implementations live in ``infrastructure.deals``. They raise the exceptions below, never
+their own library's, so services can tell a broken source from a used-up quota.
+"""
+
+from collections.abc import Sequence
+from dataclasses import dataclass
+from datetime import date
+from typing import Protocol
+
+from checklist_bot.domain.enums import Store
+
+
+class DealSourceError(Exception):
+    """The leaflet source could not be read: network trouble, or a page it no longer understands."""
+
+
+class ExtractionError(Exception):
+    """Reading offers from leaflet pages failed, after any retries."""
+
+
+class QuotaExhaustedError(ExtractionError):
+    """The AI provider's quota for today is used up. Trying again today is pointless."""
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class LeafletRef:
+    """A leaflet as the source lists it: enough to decide whether to import it."""
+
+    store: Store
+    source_id: str
+    title: str
+    url: str
+    valid_from: date
+    valid_until: date
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class PageRef:
+    number: int  # from 1
+    url: str
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class PageImage:
+    number: int
+    mime_type: str
+    data: bytes
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class OfferDraft:
+    """An offer as read from a page, before the domain validates it."""
+
+    product: str
+    price_grosze: int | None
+    regular_price_grosze: int | None
+    promo: str | None
+    conditions: str | None
+    valid_from: date | None
+    valid_until: date | None
+    page: int
+
+
+class LeafletSource(Protocol):
+    async def current_leaflets(self, store: Store) -> list[LeafletRef]:
+        """The store's leaflets the source shows as current or upcoming."""
+        ...
+
+    async def pages(self, leaflet: LeafletRef) -> list[PageRef]:
+        """The leaflet's pages, in order."""
+        ...
+
+    async def download(self, page: PageRef) -> PageImage: ...
+
+
+class OfferExtractor(Protocol):
+    async def extract(self, leaflet: LeafletRef, pages: Sequence[PageImage]) -> list[OfferDraft]:
+        """The grocery offers printed on ``pages``. Non-grocery products are left out."""
+        ...
