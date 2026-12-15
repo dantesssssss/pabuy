@@ -1,6 +1,9 @@
 """The systemd units in deploy/: every failure reaches the admin, every script can run."""
 
 import os
+import re
+import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -46,3 +49,18 @@ def test_the_alert_does_not_report_its_own_failures() -> None:
 def test_every_script_a_unit_runs_is_executable(script: Path) -> None:
     """Otherwise systemd fails it with 203/EXEC, and a failed alert reports nothing."""
     assert os.access(script, os.X_OK)
+
+
+@pytest.mark.skipif(shutil.which("systemd-analyze") is None, reason="needs systemd, as in CI")
+def test_systemd_knows_every_setting_in_the_units() -> None:
+    """systemd ignores a setting it does not know with only a warning, so a misspelt condition
+    or sandbox option would silently do nothing."""
+    result = subprocess.run(  # noqa: S603 - fixed arguments
+        ["systemd-analyze", "verify", *map(str, UNITS)],  # noqa: S607 - found on PATH
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    unknown = re.compile(r"Unknown (key name|section)|Failed to parse")
+    assert [line for line in result.stderr.splitlines() if unknown.search(line)] == []

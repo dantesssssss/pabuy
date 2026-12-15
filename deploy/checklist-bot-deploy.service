@@ -9,7 +9,7 @@ After=network-online.target
 # Tell the admin on Telegram when a deploy fails.
 OnFailure=checklist-bot-alert@%n.service
 # Skipped, not failed, on a version from before deploys from GitHub, e.g. after a rollback.
-ConditionPathIsExecutable=/opt/checklist-bot/deploy/auto-deploy.sh
+ConditionFileIsExecutable=/opt/checklist-bot/deploy/auto-deploy.sh
 
 [Service]
 Type=oneshot
