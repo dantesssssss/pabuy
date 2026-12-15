@@ -9,8 +9,9 @@ bot holds the SQLite write lock. On each Bot API call the recorder tries to take
 from a second connection, and the harness fails the test if it could not.
 """
 
+import asyncio
 import sqlite3
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Iterator
 from datetime import UTC, datetime
 from itertools import count
 from typing import Any, cast
@@ -18,8 +19,14 @@ from typing import Any, cast
 import aiosqlite
 from aiogram import Bot
 from aiogram.client.session.base import BaseSession
-from aiogram.exceptions import TelegramForbiddenError
-from aiogram.methods import EditMessageText, GetMe, SendMessage, TelegramMethod
+from aiogram.exceptions import AiogramError, TelegramBadRequest, TelegramForbiddenError
+from aiogram.methods import (
+    AnswerCallbackQuery,
+    EditMessageText,
+    GetMe,
+    SendMessage,
+    TelegramMethod,
+)
 from aiogram.methods.base import TelegramType
 from aiogram.types import (
     CallbackQuery,
@@ -31,6 +38,7 @@ from aiogram.types import (
 from aiogram.types import User as TelegramUser
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from checklist_bot.presentation.telegram.digests import ChangeDigests
 from checklist_bot.presentation.telegram.dispatcher import create_dispatcher
 
 ANNA = TelegramUser(id=42, is_bot=False, first_name="Anna", username="anna")
@@ -46,9 +54,15 @@ class TelegramUnavailableError(Exception):
 
 
 class RecordingSession(BaseSession):
-    """Records Bot API calls instead of sending them. ``getMe`` returns ``THE_BOT``; every
-    other call returns None, or raises ``TelegramUnavailableError`` when created with
-    ``fail=True``. Messages to the chats in ``blocked`` fail as if the user blocked the bot.
+    """Records Bot API calls instead of sending them. ``getMe`` returns ``THE_BOT``,
+    ``sendMessage`` the sent message with a new ID, and every other call None; all of them
+    raise ``TelegramUnavailableError`` when created with ``fail=True``. Messages to the chats
+    in ``blocked`` fail as if the user blocked the bot. With ``answers_fail=True``, answering a
+    button tap fails as if the tap were too old. Errors queued in ``errors`` by method type
+    are raised by the next calls of that type, one each.
+
+    ``messages`` holds the text of every message sent, by chat and ID, with edits applied:
+    what each chat shows now.
 
     Method signatures (including the ``timeout`` parameters) are fixed by aiogram's BaseSession.
     """
@@ -59,11 +73,17 @@ class RecordingSession(BaseSession):
         fail: bool = False,
         blocked: frozenset[int] = frozenset(),
         database: str | None = None,
+        ids: Iterator[int] | None = None,
+        answers_fail: bool = False,
     ) -> None:
         super().__init__()
         self.fail = fail
         self.blocked = blocked
+        self.answers_fail = answers_fail
+        self.errors: dict[type[TelegramMethod[Any]], list[AiogramError]] = {}
         self.requests: Calls = []
+        self.messages: dict[tuple[int, int], str] = {}
+        self._ids = count(1) if ids is None else ids
         self._database = database
         self.calls_while_write_locked: list[str] = []
 
@@ -76,12 +96,28 @@ class RecordingSession(BaseSession):
         self.requests.append(method)
         if self._database is not None and await _is_write_locked(self._database):
             self.calls_while_write_locked.append(type(method).__name__)
+        if queued := self.errors.get(type(method)):
+            raise queued.pop(0)
         if self.fail:
             raise TelegramUnavailableError
+        if isinstance(method, AnswerCallbackQuery) and self.answers_fail:
+            raise TelegramBadRequest(method=method, message="Bad Request: query is too old")
         if isinstance(method, SendMessage) and method.chat_id in self.blocked:
             raise TelegramForbiddenError(method=method, message="Forbidden: bot was blocked")
         if isinstance(method, GetMe):
             return cast(TelegramType, THE_BOT)
+        if isinstance(method, SendMessage) and method.chat_id is not None:
+            message_id = next(self._ids)
+            self.messages[(int(method.chat_id), message_id)] = method.text
+            chat = Chat(id=int(method.chat_id), type="private")
+            sent = Message(
+                message_id=message_id, date=datetime.now(UTC), chat=chat, text=method.text
+            )
+            return cast(TelegramType, sent)
+        if isinstance(method, EditMessageText) and method.chat_id is not None and method.text:
+            key = (int(method.chat_id), method.message_id or 0)
+            if key in self.messages:
+                self.messages[key] = method.text
         return cast(TelegramType, None)
 
     async def stream_content(
@@ -107,14 +143,29 @@ class BotHarness:
         *,
         telegram_fails: bool = False,
         blocked_by: frozenset[int] = frozenset(),
+        answers_fail: bool = False,
+        digests: ChangeDigests | None = None,
     ) -> None:
         self.user = user
         self.chat = Chat(id=user.id, type="private")
-        database = session_factory.kw["bind"].url.database
-        self.telegram = RecordingSession(fail=telegram_fails, blocked=blocked_by, database=database)
-        self.bot = Bot("123456:TEST", session=self.telegram)
-        self.dispatcher = create_dispatcher(session_factory=session_factory)
+        # One ID sequence for the user's messages and the bot's, as in a Telegram chat.
         self._ids = count(1)
+        database = session_factory.kw["bind"].url.database
+        self.telegram = RecordingSession(
+            fail=telegram_fails,
+            blocked=blocked_by,
+            database=database,
+            ids=self._ids,
+            answers_fail=answers_fail,
+        )
+        self.bot = Bot("123456:TEST", session=self.telegram)
+        # Change digests go out in the background; the harness skips their pauses and waits
+        # for them after every update, so tests see the messages at once. Pass another
+        # harness's `digests` to share them, as all users share one dispatcher in production.
+        self.digests = digests or ChangeDigests(sleep=_no_wait)
+        self.dispatcher = create_dispatcher(
+            session_factory=session_factory, change_digests=self.digests
+        )
 
     async def send(
         self, text: str, *, chat: Chat | None = None, kind: str = "message", **extra: Any
@@ -144,12 +195,9 @@ class BotHarness:
         return await self._feed(Update(update_id=next(self._ids), callback_query=callback))
 
     def sent_to(self, user: TelegramUser) -> list[str]:
-        """Texts this harness's bot sent to another user's chat (notices)."""
-        return [
-            call.text
-            for call in self.telegram.requests
-            if isinstance(call, SendMessage) and call.chat_id == user.id
-        ]
+        """The messages this harness's bot sent to another user's chat (notices), oldest
+        first, as they read now: edits applied."""
+        return [text for (chat_id, _), text in self.telegram.messages.items() if chat_id == user.id]
 
     def latest_text(self) -> str:
         return self._latest_render().text or ""
@@ -168,6 +216,7 @@ class BotHarness:
     async def _feed(self, update: Update) -> Calls:
         already = len(self.telegram.requests)
         await self.dispatcher.feed_update(self.bot, update)
+        await self.digests.flush()
         if self.telegram.calls_while_write_locked:
             msg = (
                 "Telegram was called inside an open write transaction: "
@@ -213,6 +262,10 @@ class BotHarness:
             msg = f"No message in this chat has buttons left; latest: {self.latest_text()!r}"
             raise AssertionError(msg)
         return keyboards[-1]
+
+
+async def _no_wait(_: float) -> None:
+    await asyncio.sleep(0)
 
 
 async def _is_write_locked(database: str) -> bool:

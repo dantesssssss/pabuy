@@ -8,6 +8,7 @@ from aiogram.types import User as TelegramUser
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from bot_harness import ANNA, BORIS, CAROL, BotHarness, Calls
+from checklist_bot.presentation.telegram.keyboards.members import LeaveList
 from checklist_bot.presentation.telegram.texts import OPEN_A_LIST_FIRST
 
 type SessionFactory = async_sessionmaker[AsyncSession]
@@ -38,7 +39,7 @@ async def invite_link(owner: BotHarness) -> str:
 async def join(
     session_factory: SessionFactory, owner: BotHarness, guest_user: TelegramUser = BORIS
 ) -> BotHarness:
-    guest = BotHarness(session_factory, guest_user)
+    guest = BotHarness(session_factory, guest_user, digests=owner.digests)
     await guest.send(f"/start {await invite_link(owner)}")
     await guest.tap("✅ Join")
     return guest
@@ -278,3 +279,89 @@ async def test_removed_while_renaming_the_next_text_does_not_hit_the_old_list(
     await boris.send("Bread")
 
     assert boris.latest_text() == OPEN_A_LIST_FIRST
+
+
+async def test_the_other_members_see_a_trips_changes_in_one_message(
+    session_factory: SessionFactory,
+) -> None:
+    anna = await anna_with_groceries(session_factory)  # Milk
+    boris = await join(session_factory, anna)
+
+    await anna.send("<b>Bread</b>\nJam")
+    tick_milk = anna.button_data("☐ Milk")
+    await anna.tap_data(tick_milk)
+    await anna.tap_data(tick_milk)  # a double tap changes nothing, so it adds no line
+    await anna.tap("✏️ Edit")
+    await anna.tap("❌ Jam")
+    await anna.tap("✔️ Done")
+    await anna.tap("👁 Show done (1)")
+    await anna.tap("🧹 Clear done")
+    await anna.tap("✏️ Edit")
+    await anna.tap("🏷 Rename")
+    await anna.send("Pantry")
+
+    assert anna.sent_to(BORIS) == [
+        "✏️ @anna changed 🛒 <b>Pantry</b>:\n"
+        "➕ added &lt;b&gt;Bread&lt;/b&gt;, Jam\n"
+        "☑ ticked off Milk\n"
+        "❌ removed Jam\n"
+        "🧹 cleared 1 completed item\n"
+        "🏷 renamed it from Groceries\n\n"
+        "See the whole list with /lists."
+    ]
+    # Nobody is told about their own changes, and an unshared list tells no one.
+    assert not any("changed" in text for text in anna.sent_to(ANNA))
+    await boris.send("/newlist")
+    await boris.tap("📝 To-do")
+    await boris.send("Mine")
+    await boris.send("Call mum")
+    assert boris.sent_to(ANNA) == ["👥 Boris joined <b>Groceries</b>."]
+
+
+async def test_the_others_are_told_even_when_the_reply_to_the_author_fails(
+    session_factory: SessionFactory,
+) -> None:
+    """Saved changes must reach the others even if answering the tap fails (too old)."""
+    anna = await anna_with_groceries(session_factory)
+    boris = await join(session_factory, anna)
+    tick_milk = boris.button_data("☐ Milk")
+    await boris.tap("👥 Members")
+    leave = LeaveList.unpack(boris.button_data("🚪 Leave list"))
+    hasty_boris = BotHarness(session_factory, BORIS, answers_fail=True)
+
+    await hasty_boris.tap_data(tick_milk)
+    await hasty_boris.tap_data(LeaveList(list_id=leave.list_id, confirmed=True).pack())
+
+    digest, left = hasty_boris.sent_to(ANNA)
+    assert "☑ ticked off Milk" in digest
+    assert left == "👥 Boris left <b>Groceries</b>."
+
+
+@pytest.mark.parametrize("parting", ["leaves", "is removed"])
+async def test_someone_who_comes_back_gets_a_new_message_about_changes(
+    session_factory: SessionFactory, parting: str
+) -> None:
+    """Editing the message from before they left would not notify them."""
+    anna = await anna_with_groceries(session_factory)
+    boris = await join(session_factory, anna)
+    await anna.send("Eggs")
+    if parting == "leaves":
+        await boris.tap("👥 Members")
+        await boris.tap("🚪 Leave list")
+        await boris.tap("🚪 Yes, leave")
+    else:
+        await anna.tap("👥 Members")
+        await anna.tap("❌ Remove Boris")
+        await anna.tap("❌ Yes, remove")
+
+    await boris.send(f"/start {await invite_link(anna)}")
+    await boris.tap("✅ Join")
+    await anna.send("/lists")
+    await anna.tap("🛒 Groceries · 0/2")
+    await anna.send("Bread")
+
+    before, after = [text for text in anna.sent_to(BORIS) if text.startswith("✏️")]
+    assert "Eggs" in before
+    assert "Bread" not in before
+    assert "Bread" in after
+    assert "Eggs" not in after

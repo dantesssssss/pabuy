@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from checklist_bot.domain.entities import Checklist, ListItem, ListMember, User
 from checklist_bot.domain.enums import ListType, MemberRole
 from checklist_bot.infrastructure.persistence.models import (
+    ChecklistModel,
     ListItemModel,
     ListMemberModel,
 )
@@ -181,3 +182,39 @@ async def test_an_item_is_read_as_stored_now(session_factory: SessionFactory) ->
     assert cached is not None
     assert item is not None
     assert item.title == "Oat milk"
+
+
+async def test_a_membership_and_a_list_are_read_as_stored_now(
+    session_factory: SessionFactory,
+) -> None:
+    """Checks repeated under the list's lock must see a removal or rename that another
+    member committed after this request first read them."""
+    async with session_factory() as session, session.begin():
+        anna, boris = await add_user(session, 1), await add_user(session, 2)
+        checklist = await add_list(session, anna)
+        await SqlAlchemyChecklistRepository(session).add_member(
+            ListMember.editor(list_id=checklist.id, user_id=boris.id, now=NOW)
+        )
+
+    async with session_factory() as mine:
+        repository = SqlAlchemyChecklistRepository(mine)
+        assert await repository.get_member(checklist.id, boris.id) is not None
+        cached = (
+            await mine.get(ListMemberModel, (checklist.id, boris.id)),
+            await mine.get(ChecklistModel, checklist.id),
+        )  # held, so the session keeps them
+        async with session_factory() as theirs, theirs.begin():
+            await SqlAlchemyChecklistRepository(theirs).remove_member(checklist.id, boris.id)
+            await theirs.execute(
+                update(ChecklistModel)
+                .where(ChecklistModel.id == checklist.id)
+                .values(name="Pantry")
+            )
+
+        member = await repository.get_member(checklist.id, boris.id)
+        current = await repository.get(checklist.id)
+
+    assert all(model is not None for model in cached)
+    assert member is None
+    assert current is not None
+    assert current.name == "Pantry"

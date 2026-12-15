@@ -3,8 +3,7 @@
 How the bot talks to Telegram, and the constraints the features must respect. Implemented
 today: §1 (long polling), §2 (routers, middlewares, isolation, conversation state, error
 replies), §3 and §4 (keyboards and callbacks), §5 and §6 (deep links and invitations), §7
-"Editing your own view" and membership notices, and §8 (escaping). The rest of §7, keeping
-other members' open lists current, is the intended design for the next stage.
+(editing your own view, and telling the other members about changes) and §8 (escaping).
 
 References: [Bot API](https://core.telegram.org/bots/api),
 [Bot features](https://core.telegram.org/bots/features), [Bots FAQ](https://core.telegram.org/bots/faq),
@@ -66,6 +65,8 @@ outer middlewares → router filters → inner middlewares → handler
   messages and callback queries only; it registers the sender and provides `current_user`
   (ARCHITECTURE.md §4). `abandon_pending_input`, an inner `callback_query` middleware,
   clears the conversation state before every button's handler (below).
+- **Workflow data:** `create_dispatcher()` passes one `ChangeDigests` to the `Dispatcher`,
+  and aiogram hands it to every handler with a `change_digests` parameter (§7).
 - **Private chats only:** every router applies `F.chat.type == ChatType.PRIVATE` to its
   message handlers and `F.message.chat.type == ChatType.PRIVATE` to its callback handlers.
   `UserMiddleware` only registers senders of private-chat messages and button taps.
@@ -159,7 +160,6 @@ With "Show done":
   per row keeps titles readable on a phone, and a stray tap in normal mode can only tick.
 - Deleting a list, removing a member and leaving a list ask for confirmation on a separate
   screen.
-- A 🔄 refresh button may come with live updates (§7).
 - Button labels are plain text (no HTML), so they need no escaping. The message text does;
   see §8.
 
@@ -271,10 +271,12 @@ continue, never fail the acting user's request.
 The confirmation step (Join / No thanks) guards against link previews or accidental taps
 consuming a single-use invitation. Declining records nothing, so the link stays usable.
 
-Membership notices go through `messaging.notify`, after the change is committed: the other
-members when someone joins or leaves, the removed member when removed, and all other
-members when the owner deletes a list. Any `TelegramAPIError` (blocked, never started) is
-logged and skipped.
+Membership notices go through `messaging.notify`, after the change is committed and after
+the reply to the person who made it, in a `finally` block so a failed reply (a tap too old
+to answer) cannot stop them: the other members when someone joins or leaves, the removed
+member when removed, and all other members when the owner deletes a list. On HTTP 429 the
+notice waits as told and is tried once more; any other aiogram error (blocked, never
+started, a garbled response) is logged and skipped.
 
 ## 7. Message editing and synchronisation
 
@@ -294,7 +296,7 @@ replaces text and keyboard together (the header's progress line changes on most 
 ### Keeping other members up to date
 
 Each member has their own copy of the list message in their own chat. When Anna ticks
-"Milk", Boris's message is stale until something updates it. Options:
+"Milk", Boris's message is stale until something updates it. The options considered:
 
 | Option | How | Trade-off |
 |--------|-----|-----------|
@@ -302,15 +304,54 @@ Each member has their own copy of the list message in their own chat. When Anna 
 | **B. Notifications** | Send other members a short message ("Anna ticked Milk"). | Simple, but noisy for shopping trips with many ticks. |
 | **C. On-demand refresh** | A 🔄 button re-renders; the header shows "updated 2 min ago". | No extra state; the view can be stale. |
 
-Recommendation: **A plus the 🔄 button from C**, with optional low-noise notifications (B)
-only for joins and list deletion. Final choice is open (PROJECT_SPEC.md §7). Whatever is
-chosen:
+**Chosen: B, without the noise** (PROJECT_SPEC.md §7). Implemented in
+`presentation/telegram/digests.py` (`ChangeDigests`):
 
-- Update other members **after the transaction commits**, never inside it.
-- Respect rate limits. The Bots FAQ advises at most about one message per second to a
-  single chat and about 30 per second overall. For a few members this only matters if
-  ticks are coalesced badly; aiogram raises `TelegramRetryAfter` on HTTP 429.
-- Render from the database each time, never from the old message's content.
+- **One message per member, list and author.** The author's first change sends each other
+  member a message ("✏️ @anna changed 🛒 Groceries:" and a line per change), so they get
+  one notification. Further changes by the same author to the same list are added to that
+  message by **editing** it, which Telegram does not notify about. A shopping trip makes one
+  notification, not one per tick.
+- **A new message** starts when the author pauses for 10 minutes (`DIGEST_PAUSE`), after
+  30 lines or 4096 characters, or when the old message cannot be edited (deleted, too old;
+  the new one then carries the lines the old one never showed). Another author, or another
+  list, has its own message.
+- **Delivery in the background.** `report()` only records the change and returns; a task
+  per message delivers it. Handlers call it as soon as the service returns, **before**
+  replying to the author, so a slow or failing Telegram call never delays the author, and
+  a failed reply to the author (say, a tap too old to answer) cannot keep the others from
+  hearing of it. Edits of one message are at least a second apart (`EDIT_INTERVAL`), so a
+  burst of taps goes out as one edit and stays within Telegram's per-chat limits.
+- **What is reported:** items added (up to five titles, then "and N more"), ticked,
+  unticked and removed, completed items cleared, and the list renamed (with its previous
+  name). Titles are escaped and cut to 60 characters, so a line always fits a message.
+  Nothing is reported when nothing changed: a double tap, clearing when nothing is done,
+  renaming to the same name. Joins, leaving, removal and deletion keep their own notices
+  (`messaging.notify`).
+- **Who is told:** the services return the other members in `ListChange.notify`, never
+  the author, and only after the change is committed.
+- **Leaving, removal and deletion** drop what has not gone out yet (`ChangeDigests.forget`):
+  a member who left or was removed hears nothing more about the list, and someone who comes
+  back gets a new message rather than a silent edit of the old one. A deleted list's
+  pending lines are dropped for everyone, so they cannot arrive after the deletion notice.
+- **When Telegram says no:** on HTTP 429 (`TelegramRetryAfter`) the task waits as long as
+  Telegram asks and tries again. Network trouble or a garbled response (any other
+  `AiogramError`) is retried up to three times (`MAX_ATTEMPTS`). After that the lines go
+  out with the author's next change if it comes before the pause; otherwise they are lost.
+  "Message is not modified" on a retry means an earlier try went through, and counts as
+  delivered. A member who blocked the bot is logged once and skipped until the author
+  pauses, then tried again.
+- **State** lives in memory, one `ChangeDigests` per dispatcher (workflow data, §2), like
+  the FSM storage: after a restart the next change starts a new message. When the bot
+  stops, aiogram first waits up to five seconds (`SHUTDOWN_GRACE_SECONDS`) for updates
+  still being handled, then pending deliveries get another five seconds before they are
+  cancelled.
+- **Not done:** other members' open list messages are not edited (option A), and there is
+  no 🔄 button (C). A member sees the current state by opening the list again; the notice
+  says so ("See the whole list with /lists").
+- **Known limit:** an edited digest stays where it was sent. If the member has used the bot
+  since, newer messages sit below it, and the update is easy to miss until the pause
+  starts a new message.
 
 ## 8. Formatting and escaping
 

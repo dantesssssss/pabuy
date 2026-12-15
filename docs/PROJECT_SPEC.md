@@ -75,7 +75,7 @@ FR-1 to FR-8 are **implemented**.
 
 ### 3.2 Shared lists
 
-FR-9 to FR-13 and FR-15 are **implemented**; FR-14 is in part (see there).
+FR-9 to FR-15 are **implemented**.
 
 - **FR-9** The owner can create an invitation for a list, delivered as a Telegram deep link.
 - **FR-10** Opening the link and pressing **Start** shows the invitee the list name and lets
@@ -85,10 +85,11 @@ FR-9 to FR-13 and FR-15 are **implemented**; FR-14 is in part (see there).
 - **FR-12** All members see the same items and completion state.
 - **FR-13** A completed item shows who completed it.
 - **FR-14** Changes made by one member become visible to the others: their displayed list is
-  refreshed or they are notified. *Partly implemented:* membership changes (joined, left,
-  removed, list deleted) send a notice to the people affected. Item changes show up when a
-  member next opens the list; refreshing open lists is the next stage
-  (TELEGRAM_INTEGRATION.md §7).
+  refreshed or they are notified. *Implemented* as notices: membership changes (joined,
+  left, removed, list deleted) send a notice to the people affected, and item changes and
+  renames go to the other members as one message per author and list, updated while the
+  author keeps going (TELEGRAM_INTEGRATION.md §7). Open list messages are not edited; a
+  member sees the current list when they open it again.
 - **FR-15** The owner can remove a member; an editor can leave. Both ask for confirmation.
 
 ### 3.3 Telegram interface
@@ -161,10 +162,14 @@ Candidates, not commitments:
 
 ## 7. Open questions
 
-1. How item changes propagate to other members: edit their open list message, send a
-   notification, or both. Should notifications be optional per user?
+1. Should members be able to mute the change notices of a list? Not needed while a trip
+   makes one notification; revisit if people ask.
 
 ### Resolved
+
+- *How item changes reach the other members* (2026-12-14): notifications (option B in
+  TELEGRAM_INTEGRATION.md §7), coalesced into one message per member, list and author.
+  Other members' open list messages are not edited in place.
 
 - *Display name for users without a username* (2026-12-14): the Telegram first name is
   stored and refreshed on every update. It is shown when there is no username.

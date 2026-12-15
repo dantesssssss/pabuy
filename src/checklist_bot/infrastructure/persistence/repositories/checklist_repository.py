@@ -62,11 +62,11 @@ class SqlAlchemyChecklistRepository:
         )
 
     async def get(self, list_id: UUID) -> Checklist | None:
-        model = await self._session.get(ChecklistModel, list_id)
+        model = await self._session.get(ChecklistModel, list_id, populate_existing=True)
         return None if model is None else _checklist(model)
 
     async def get_member(self, list_id: UUID, user_id: UUID) -> ListMember | None:
-        model = await self._session.get(ListMemberModel, (list_id, user_id))
+        model = await self._session.get(ListMemberModel, (list_id, user_id), populate_existing=True)
         return None if model is None else _member(model)
 
     async def members(self, list_id: UUID) -> list[ListMember]:

@@ -30,7 +30,9 @@ class ChecklistRepository(Protocol):
 
     async def add(self, checklist: Checklist, owner: ListMember) -> None: ...
 
-    async def get(self, list_id: UUID) -> Checklist | None: ...
+    async def get(self, list_id: UUID) -> Checklist | None:
+        """The list as stored now, never a copy read earlier in the transaction."""
+        ...
 
     async def lock(self, list_id: UUID) -> None:
         """Hold back other writers to this list until the transaction ends.
@@ -45,7 +47,9 @@ class ChecklistRepository(Protocol):
         """Persist the list's name and ``updated_at``."""
         ...
 
-    async def get_member(self, list_id: UUID, user_id: UUID) -> ListMember | None: ...
+    async def get_member(self, list_id: UUID, user_id: UUID) -> ListMember | None:
+        """The membership as stored now: checks repeated under the lock must see removals."""
+        ...
 
     async def members(self, list_id: UUID) -> list[ListMember]:
         """The list's members: the owner first, then in joining order."""

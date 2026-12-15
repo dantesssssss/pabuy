@@ -12,7 +12,10 @@ from checklist_bot.infrastructure.persistence.database import (
     create_session_factory,
 )
 from checklist_bot.presentation.telegram.bot import create_bot
-from checklist_bot.presentation.telegram.dispatcher import create_dispatcher
+from checklist_bot.presentation.telegram.dispatcher import (
+    SHUTDOWN_GRACE_SECONDS,
+    create_dispatcher,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -32,8 +35,10 @@ async def run(settings: Settings) -> None:
 
     logger.info("Starting long polling (environment=%s)", settings.environment)
     try:
-        # aiogram closes the bot's HTTP session when polling stops.
-        await dispatcher.start_polling(bot)
+        # When polling stops, aiogram waits for updates still being handled (they may report
+        # changes), runs the shutdown hooks (they deliver pending digests), then closes the
+        # bot's HTTP session.
+        await dispatcher.start_polling(bot, tasks_shutdown_timeout=SHUTDOWN_GRACE_SECONDS)
     finally:
         await engine.dispose()
 

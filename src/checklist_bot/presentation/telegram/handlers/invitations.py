@@ -97,12 +97,15 @@ async def accept_invitation(
     change, joined = await membership_service.accept_invitation(
         actor=current_user, token=callback_data.token
     )
-    await show_checklist(callback, state, checklist_service, current_user, change.checklist.id)
-    if joined:
-        await callback.answer(f"You joined {change.checklist.name}.")
-    else:
-        await callback.answer("You are already a member of this list.")
-    await notify(bot, change.notify, joined_notice(current_user, change.checklist))
+    try:
+        await show_checklist(callback, state, checklist_service, current_user, change.checklist.id)
+        if joined:
+            await callback.answer(f"You joined {change.checklist.name}.")
+        else:
+            await callback.answer("You are already a member of this list.")
+    finally:
+        # In `finally`: a failed reply must not keep the others from being told.
+        await notify(bot, change.notify, joined_notice(current_user, change.checklist))
 
 
 async def decline_invitation(callback: CallbackQuery) -> None:

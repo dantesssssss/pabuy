@@ -25,6 +25,7 @@ from checklist_bot.domain.exceptions import (
     InvalidItemTitleError,
     ItemNotFoundError,
     ListFullError,
+    ListNotFoundError,
 )
 
 
@@ -70,12 +71,15 @@ class ChecklistService:
 
     async def add_items(
         self, *, actor: User, list_id: UUID, titles: Iterable[str]
-    ) -> list[ListItem]:
-        """Append one item per non-blank title, keeping their order."""
+    ) -> tuple[ListChange, list[ListItem]]:
+        """Append one item per non-blank title, keeping their order.
+
+        Returns the change, with the other members to tell, and the new items.
+        """
         # Lock before reading anything: another member may be adding to this list right now,
         # and the cap check and the positions must count their items too.
         await self._checklists.lock(list_id)
-        await require_membership(self._checklists, actor, list_id)
+        checklist, _ = await require_membership(self._checklists, actor, list_id)
         wanted = [title for title in titles if title.strip()]
         if not wanted:
             raise InvalidItemTitleError("Send at least one item.")
@@ -90,52 +94,73 @@ class ChecklistService:
         ]
         await self._items.add_many(new_items)
         await self._checklists.touch(list_id, now)
+        others = await self._others(list_id, actor)
         await self._uow.commit()
-        return new_items
+        return ListChange(checklist=checklist, notify=others), new_items
 
-    async def set_item_completed(self, *, actor: User, item_id: UUID, completed: bool) -> UUID:
-        """Tick or untick an item. Returns the item's list ID."""
-        list_id = (await self._require_item(actor, item_id)).list_id
+    async def set_item_completed(
+        self, *, actor: User, item_id: UUID, completed: bool
+    ) -> tuple[ListChange, ListItem]:
+        """Tick or untick an item. Returns the change and the item.
+
+        If the item already was in that state, nothing changes and there is no one to tell.
+        """
+        item, _ = await self._require_item(actor, item_id)
         # Read the item again under the lock: another member may have just ticked, unticked
         # or removed it, and the first tick must keep the credit.
-        await self._checklists.lock(list_id)
-        item = await self._require_item(actor, item_id)
+        await self._checklists.lock(item.list_id)
+        item, checklist = await self._require_item(actor, item_id)
         if item.is_completed and not completed:
-            await self._ensure_room(list_id, adding=1)
+            await self._ensure_room(item.list_id, adding=1)
         now = self._clock()
+        others: list[User] = []
         if item.set_completed(completed, by=actor.id, at=now):
             await self._items.update(item)
-            await self._checklists.touch(list_id, now)
+            await self._checklists.touch(item.list_id, now)
+            others = await self._others(item.list_id, actor)
         # Commit even if nothing changed, to release the lock.
         await self._uow.commit()
-        return list_id
+        return ListChange(checklist=checklist, notify=others), item
 
-    async def remove_item(self, *, actor: User, item_id: UUID) -> UUID:
-        """Delete an item permanently. Returns the item's list ID."""
-        item = await self._require_item(actor, item_id)
+    async def remove_item(self, *, actor: User, item_id: UUID) -> tuple[ListChange, ListItem]:
+        """Delete an item permanently. Returns the change and the removed item."""
+        item, _ = await self._require_item(actor, item_id)
+        # Under the lock, so that of two members removing it at once only one reports it.
+        await self._checklists.lock(item.list_id)
+        item, checklist = await self._require_item(actor, item_id)
         await self._items.delete(item.id)
         await self._checklists.touch(item.list_id, self._clock())
+        others = await self._others(item.list_id, actor)
         await self._uow.commit()
-        return item.list_id
+        return ListChange(checklist=checklist, notify=others), item
 
-    async def clear_completed(self, *, actor: User, list_id: UUID) -> int:
-        """Delete all completed items of a list. Returns how many were deleted."""
-        await require_membership(self._checklists, actor, list_id)
+    async def clear_completed(self, *, actor: User, list_id: UUID) -> tuple[ListChange, int]:
+        """Delete all completed items of a list. Returns the change and how many went."""
+        await self._checklists.lock(list_id)
+        checklist, _ = await require_membership(self._checklists, actor, list_id)
         deleted = await self._items.delete_completed(list_id)
+        others: list[User] = []
         if deleted:
             await self._checklists.touch(list_id, self._clock())
+            others = await self._others(list_id, actor)
         # Commit even if nothing matched: on SQLite a DELETE takes the write lock regardless,
         # and it must not be held while the handler talks to Telegram.
         await self._uow.commit()
-        return deleted
+        return ListChange(checklist=checklist, notify=others), deleted
 
-    async def rename_list(self, *, actor: User, list_id: UUID, name: str) -> Checklist:
-        """Any member may rename a list."""
+    async def rename_list(self, *, actor: User, list_id: UUID, name: str) -> tuple[ListChange, str]:
+        """Any member may rename a list. Returns the change and the list's previous name."""
+        # Under the lock, so that the previous name is the one the others last saw.
+        await self._checklists.lock(list_id)
         checklist, _ = await require_membership(self._checklists, actor, list_id)
+        previous_name = checklist.name
+        others: list[User] = []
         if checklist.rename(name, now=self._clock()):
             await self._checklists.update(checklist)
-            await self._uow.commit()
-        return checklist
+            others = await self._others(list_id, actor)
+        # Commit even if the name did not change, to release the lock.
+        await self._uow.commit()
+        return ListChange(checklist=checklist, notify=others), previous_name
 
     async def delete_list(self, *, actor: User, list_id: UUID) -> ListChange:
         """Delete a list with all its items. Owner only.
@@ -146,11 +171,10 @@ class ChecklistService:
         await self._checklists.lock(list_id)
         checklist, member = await require_membership(self._checklists, actor, list_id)
         member.ensure_can_delete_list()
-        members = await self._checklists.members(list_id)
-        others = [m.user_id for m in members if m.user_id != actor.id]
+        others = await self._others(list_id, actor)
         await self._checklists.delete(list_id)
         await self._uow.commit()
-        return ListChange(checklist=checklist, notify=await self._users.get_many(others))
+        return ListChange(checklist=checklist, notify=others)
 
     async def _ensure_room(self, list_id: UUID, *, adding: int) -> None:
         """Raise ``ListFullError`` if ``adding`` more open items would exceed the cap."""
@@ -166,9 +190,18 @@ class ChecklistService:
             msg = f"Only {free} more open item{'' if free == 1 else 's'} fit in this list."
         raise ListFullError(msg)
 
-    async def _require_item(self, actor: User, item_id: UUID) -> ListItem:
+    async def _require_item(self, actor: User, item_id: UUID) -> tuple[ListItem, Checklist]:
         item = await self._items.get(item_id)
-        if item is None or await self._checklists.get_member(item.list_id, actor.id) is None:
-            # Same answer for "missing" and "not yours", so IDs reveal nothing.
+        if item is None:
             raise ItemNotFoundError
-        return item
+        try:
+            checklist, _ = await require_membership(self._checklists, actor, item.list_id)
+        except ListNotFoundError:
+            # Same answer for "missing" and "not yours", so IDs reveal nothing.
+            raise ItemNotFoundError from None
+        return item, checklist
+
+    async def _others(self, list_id: UUID, actor: User) -> list[User]:
+        """The list's members other than ``actor``: who to tell about a change."""
+        members = await self._checklists.members(list_id)
+        return await self._users.get_many([m.user_id for m in members if m.user_id != actor.id])
