@@ -14,8 +14,10 @@ References: [Bot API](https://core.telegram.org/bots/api),
 The bot fetches updates with `getUpdates` long polling. `main.py` calls
 `Dispatcher.start_polling(bot)`, which:
 
-1. Calls `getMe`. An invalid token raises `TelegramUnauthorizedError`; `main.py` logs a
-   clear message and exits with code 1.
+1. Calls `getMe`. A token Telegram rejects raises `TelegramUnauthorizedError`; `main.py`
+   logs a clear message and exits with status 78, a configuration error, which systemd
+   does not restart (DEPLOYMENT.md §1). A token revoked later, while the bot runs, is not
+   caught: aiogram keeps retrying `getUpdates` and logs each failure.
 2. Loops on `getUpdates` with a timeout, dispatching each update to routers as a task.
 3. Requests only the update types the registered handlers use
    (`resolve_used_update_types()`; aiogram 3.34 does this by default).

@@ -1,0 +1,54 @@
+# The checklist bot, long polling Telegram. See docs/DEPLOYMENT.md.
+# deploy/update.sh installs this file into /etc/systemd/system: change it here, not there.
+
+[Unit]
+Description=Checklist Telegram bot
+Documentation=file:/opt/checklist-bot/docs/DEPLOYMENT.md
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=exec
+User=checklist-bot
+Group=checklist-bot
+WorkingDirectory=/opt/checklist-bot
+# BOT_TOKEN, DATABASE_URL, LOG_LEVEL, ENVIRONMENT. Template: deploy/checklist-bot.env.example
+EnvironmentFile=/etc/checklist-bot/env
+# /var/lib/checklist-bot, owned by the service user: the database and its backups.
+StateDirectory=checklist-bot
+StateDirectoryMode=0700
+ExecStartPre=/opt/checklist-bot/.venv/bin/alembic upgrade head
+ExecStart=/opt/checklist-bot/.venv/bin/checklist-bot
+# Restart after a crash or a failed start (say, no network yet), but not after a
+# configuration error, exit status 78 (main.py): only fixing the configuration helps then.
+Restart=on-failure
+RestartSec=10s
+RestartPreventExitStatus=78
+# The bot's own shutdown takes up to about ten seconds: handlers, then pending notices.
+TimeoutStopSec=30s
+
+# Sandbox: the bot needs outgoing connections and its state directory, nothing else.
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectKernelLogs=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+ProtectProc=invisible
+RestrictAddressFamilies=AF_UNIX AF_NETLINK AF_INET AF_INET6
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

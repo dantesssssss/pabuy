@@ -41,6 +41,17 @@ class Settings(DatabaseSettings):
     log_level: LogLevel = "INFO"
     environment: Environment = Environment.DEVELOPMENT
 
+    @field_validator("bot_token")
+    @classmethod
+    def _check_token_format(cls, value: SecretStr) -> SecretStr:
+        """The shape aiogram requires, checked here so it fails as a configuration error."""
+        token = value.get_secret_value()
+        bot_id, colon, secret = token.partition(":")
+        if not (colon and bot_id.isdigit() and secret) or any(c.isspace() for c in token):
+            msg = "must look like 123456789:AAE..., the token @BotFather gave you"
+            raise ValueError(msg)
+        return value
+
     @field_validator("log_level", mode="before")
     @classmethod
     def _uppercase_log_level(cls, value: object) -> object:

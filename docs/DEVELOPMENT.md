@@ -184,7 +184,7 @@ Commits before `feat(users): add user registration and /start` predate the conve
 | `perf` | Performance improvement | `perf(db): index list_items by list and state` |
 | `test` | Adding or correcting tests only | `test(items): cover concurrent completion` |
 | `docs` | Documentation only | `docs: describe the invitation flow` |
-| `build` | Dependencies, `pyproject.toml`, `uv.lock`, packaging | `build(deps): bump aiogram to 3.35` |
+| `build` | Dependencies, `pyproject.toml`, `uv.lock`, packaging, deployment (`deploy/`) | `build(deps): bump aiogram to 3.35` |
 | `ci` | CI configuration | `ci: run ruff, mypy and pytest on push` |
 | `chore` | Maintenance that fits none of the above (tooling config, `.gitignore`) | `chore: ignore local SQLite files` |
 
@@ -202,6 +202,7 @@ behaviour and a **technical** scope for cross-cutting work:
 | `db` | Engine, ORM base, column types, migration environment |
 | `config` | Settings and `.env` handling |
 | `deps` | Dependency changes (with `build`) |
+| `deploy` | Running on a server: `deploy/`, `docs/DEPLOYMENT.md` |
 
 Add a new scope only for a new feature area, and list it here when you do.
 
@@ -216,7 +217,8 @@ footer when deploying it needs manual action:
 
 ### Branches
 
-Changes reach `main` through a branch and a pull request. Name the branch after the change:
+Changes reach `develop`, the default branch, through a branch and a pull request. The server
+runs `develop` (DEPLOYMENT.md §4). Name the branch after the change:
 
 ```text
 <type>/<short-description>
@@ -236,13 +238,14 @@ Changes reach `main` through a branch and a pull request. Name the branch after 
 | `docs/add-branch-naming` | `docs: add branch naming convention` |
 
 Pull requests are squash-merged, so the pull request title becomes the commit header on
-`main` (GitHub appends ` (#<number>)`). Write the title in the commit format above.
+`develop` (GitHub appends ` (#<number>)`). Write the title in the commit format above.
 
 ## 8. Troubleshooting
 
 | Symptom | Cause |
 |---------|-------|
-| `ValidationError: bot_token Field required` | No `BOT_TOKEN` in `.env` or the environment, or the command was not run from the project root. |
+| `Invalid configuration: BOT_TOKEN: Field required` | No `BOT_TOKEN` in `.env` or the environment, or the command was not run from the project root. |
+| `Invalid configuration: BOT_TOKEN: Value error, must look like ...` | `BOT_TOKEN` is not shaped like a token: a typo, a space, or a quote around it. |
 | `Telegram rejected BOT_TOKEN` | The token is wrong or was revoked in @BotFather. |
 | `TelegramConflictError` / 409 | Another process is polling the same token. |
 | `no such table: users` on every update | The database was not migrated. Run `uv run alembic upgrade head`. |

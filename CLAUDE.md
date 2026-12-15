@@ -10,6 +10,7 @@ Standing instructions for Claude Code in this repository.
   - Handlers, callbacks, deep links and message editing: `docs/TELEGRAM_INTEGRATION.md`
   - Product behaviour and permissions: `docs/PROJECT_SPEC.md`
   - Commands, conventions and the testing strategy: `docs/DEVELOPMENT.md`
+  - Running on a server, deploys and backups: `docs/DEPLOYMENT.md` and `deploy/`
 - When code and docs disagree, say so. Do not silently follow either one.
 
 ## Architecture rules

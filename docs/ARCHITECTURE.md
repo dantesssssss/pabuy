@@ -229,7 +229,9 @@ there is no need for a container.
 | HTML parse mode by default. | Predictable escaping rules. Every piece of user text must be escaped. |
 | Enum values equal member names (`"TODO"`, `"OWNER"`). | The stored value is unambiguous whether SQLAlchemy persists enum names or values. |
 | Absolute imports only (Ruff `TID252`). | Makes the architecture test simple and imports greppable. |
-| No Docker or CI yet. | Not needed to start; recommended as the first infrastructure addition (see DEVELOPMENT.md). |
+| Deployed as a systemd service on a Linux VM, from a git checkout with uv; no Docker. See DEPLOYMENT.md. | One process and one SQLite file: systemd already restarts the bot, starts it at boot, keeps its logs and sandboxes it, so a container would add an image build and a daemon without adding safety. Revisit with a second service (e.g. PostgreSQL) or a container-only host. |
+| A configuration error exits with status 78 (`EX_CONFIG`), which the unit does not restart: a missing or malformed setting, or a token Telegram rejects at startup. | Restarting cannot fix those, and would ask Telegram again every few seconds. Other failures (no network at boot, a crash) are restarted. Not covered: a token revoked while the bot runs (aiogram keeps retrying `getUpdates`) and a wrong `DATABASE_URL` (the migration step fails and is retried); both show in the log. |
+| No CI yet. | The checks run locally before every pull request (CLAUDE.md); add CI when more than one person contributes. |
 
 ## 7. Deviations from the originally proposed structure
 
