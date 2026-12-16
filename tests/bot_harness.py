@@ -10,6 +10,7 @@ from a second connection, and the harness fails the test if it could not.
 """
 
 import asyncio
+import re
 import sqlite3
 from collections.abc import AsyncGenerator, AsyncIterator, Callable, Iterator
 from contextlib import asynccontextmanager
@@ -251,13 +252,24 @@ class BotHarness:
         """Tap the button with this label in the latest keyboard in the user's chat."""
         return await self.tap_data(self.button_data(label))
 
-    async def tap_data(self, data: str) -> Calls:
-        """Send a callback query with arbitrary data, as a (possibly modified) client can."""
+    async def tap_data(
+        self, data: str, *, message_id: int | None = None, reply_to: int | None = None
+    ) -> Calls:
+        """Send a callback query with arbitrary data, as a (possibly modified) client can.
+
+        ``message_id`` is the tapped message's ID, and ``reply_to`` that of the message it
+        replies to, for handlers that use them; by default a new ID and no reply."""
+        replied = None if reply_to is None else self._message("(earlier)", chat=self.chat)
+        if replied is not None and reply_to is not None:
+            replied = replied.model_copy(update={"message_id": reply_to})
+        message = self._message("(bot message)", chat=self.chat, reply_to_message=replied)
+        if message_id is not None:
+            message = message.model_copy(update={"message_id": message_id})
         callback = CallbackQuery(
             id=str(next(self._ids)),
             from_user=self.user,
             chat_instance="test",
-            message=self._message("(bot message)", chat=self.chat),
+            message=message,
             data=data,
         )
         return await self._feed(Update(update_id=next(self._ids), callback_query=callback))
@@ -342,6 +354,31 @@ class BotHarness:
             msg = f"No message in this chat has buttons left; latest: {self.latest_text()!r}"
             raise AssertionError(msg)
         return keyboards[-1]
+
+
+async def invite_link(owner: BotHarness) -> str:
+    """Tap Invite on the members screen (opening it if needed) and return the link's token."""
+    if "🔗 Invite someone" not in owner.labels():
+        await owner.tap("👥 Members")
+    calls = await owner.tap("🔗 Invite someone")
+    [link_message] = [call for call in calls if isinstance(call, SendMessage)]
+    match = re.search(r"https://t\.me/checklist_test_bot\?start=([\w-]+)", link_message.text)
+    assert match, link_message.text
+    return match.group(1)
+
+
+async def join(
+    session_factory: async_sessionmaker[AsyncSession],
+    owner: BotHarness,
+    guest_user: TelegramUser = BORIS,
+    *,
+    blocked_by: frozenset[int] = frozenset(),
+) -> BotHarness:
+    """The guest joins the list the owner has open, through an invitation link."""
+    guest = BotHarness(session_factory, guest_user, alongside=owner, blocked_by=blocked_by)
+    await guest.send(f"/start {await invite_link(owner)}")
+    await guest.tap("✅ Join")
+    return guest
 
 
 async def _is_write_locked(database: str) -> bool:

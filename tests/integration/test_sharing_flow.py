@@ -1,13 +1,11 @@
 """Two or three people sharing a list, each in their own chat with the bot."""
 
-import re
-
 import pytest
 from aiogram.methods import AnswerCallbackQuery, SendMessage
 from aiogram.types import User as TelegramUser
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from bot_harness import ANNA, BORIS, CAROL, BotHarness, Calls
+from bot_harness import ANNA, BORIS, CAROL, BotHarness, Calls, invite_link, join
 from checklist_bot.presentation.telegram.keyboards.checklists import SetItemDone
 from checklist_bot.presentation.telegram.keyboards.members import LeaveList
 from checklist_bot.presentation.telegram.texts import OPEN_A_LIST_FIRST
@@ -24,26 +22,6 @@ async def anna_with_groceries(
     await anna.send("Groceries")
     await anna.send("Milk")
     return anna
-
-
-async def invite_link(owner: BotHarness) -> str:
-    """Tap Invite on the members screen (opening it if needed) and return the link's token."""
-    if "🔗 Invite someone" not in owner.labels():
-        await owner.tap("👥 Members")
-    calls = await owner.tap("🔗 Invite someone")
-    [link_message] = [call for call in calls if isinstance(call, SendMessage)]
-    match = re.search(r"https://t\.me/checklist_test_bot\?start=([\w-]+)", link_message.text)
-    assert match, link_message.text
-    return match.group(1)
-
-
-async def join(
-    session_factory: SessionFactory, owner: BotHarness, guest_user: TelegramUser = BORIS
-) -> BotHarness:
-    guest = BotHarness(session_factory, guest_user, alongside=owner)
-    await guest.send(f"/start {await invite_link(owner)}")
-    await guest.tap("✅ Join")
-    return guest
 
 
 def alert(calls: Calls) -> str | None:

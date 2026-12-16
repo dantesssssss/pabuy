@@ -17,6 +17,7 @@ from aiogram.exceptions import (
 
 from checklist_bot.application.read_models import ListChange
 from checklist_bot.domain.entities import Checklist, ListItem, User
+from checklist_bot.presentation.telegram.keyboards.thanks import thanks_keyboard
 from checklist_bot.presentation.telegram.messaging import describe
 from checklist_bot.presentation.telegram.texts import completion_line, digest_text
 
@@ -34,6 +35,9 @@ MAX_MESSAGE_LENGTH = 4096
 EDIT_INTERVAL = 1.0
 # Network trouble or a garbled response: tries before leaving the lines for the next change.
 MAX_ATTEMPTS = 3
+# How long a member's thank-you from a change message is remembered, so that the message
+# cannot send another; by then its buttons are long gone.
+THANKS_MEMORY = 7 * 24 * 60 * 60.0
 
 type Monotonic = Callable[[], float]
 type Sleep = Callable[[float], Awaitable[None]]
@@ -50,6 +54,7 @@ class _Held:
     # For a tick or an untick that its author can still take back; None once anyone else has
     # changed the item since.
     completion: _Completion | None
+    tick: bool  # an item ticked off: once it goes out, the member can thank the author
 
 
 @dataclass(slots=True, kw_only=True)
@@ -59,6 +64,7 @@ class _Digest:
     author: User
     checklist: Checklist  # as of the latest change, so a rename shows up in the header
     lines: list[str]  # past undoing: in the message, or on their way to it
+    ticks: list[bool] = field(default_factory=list)  # for each of ``lines``: reports a tick
     held: list[_Held] = field(default_factory=list)  # oldest first
     changed_at: float
     message_id: int | None = None  # None until the message is sent
@@ -66,6 +72,7 @@ class _Digest:
     tried_at: float | None = None  # when the latest request to send or edit it ended
     delivering: bool = False  # a task is bringing the message up to date
     unreachable: bool = False  # blocked the bot: skipped until the author pauses
+    thanked: bool = False  # the member thanked the author for it: the buttons are gone
 
 
 class ChangeDigests:
@@ -93,18 +100,20 @@ class ChangeDigests:
         self._sleep = sleep
         self._digests: dict[_Key, _Digest] = {}
         self._tasks: dict[asyncio.Task[None], _Digest] = {}  # deliveries under way
+        # When each change message was thanked from, by (member's Telegram ID, message ID).
+        self._thanks: dict[tuple[int, int], float] = {}
 
     def report(self, bot: Bot, change: ListChange, author: User, line: str) -> None:
         """Record one committed change for ``change.notify``; delivery happens in the
         background. Call it as soon as the service returns, before replying to the author,
         so that nothing going wrong with the reply can keep the others from hearing of it."""
-        self._record(bot, change, author, line, None)
+        self._record(bot, change, author, line, None, tick=False)
 
     def report_completion(self, bot: Bot, change: ListChange, author: User, item: ListItem) -> None:
         """Record that the author ticked or unticked ``item``, as ``report`` does. Should
         they set it back within ``UNDO_WINDOW``, the others hear of neither change."""
         completion = (item.id, item.is_completed)
-        self._record(bot, change, author, completion_line(item), completion)
+        self._record(bot, change, author, completion_line(item), completion, tick=item.is_completed)
 
     def _record(
         self,
@@ -113,6 +122,8 @@ class ChangeDigests:
         author: User,
         line: str,
         completion: _Completion | None,
+        *,
+        tick: bool,
     ) -> None:
         if not change.notify:
             return  # nothing changed, or no one else to tell
@@ -155,9 +166,41 @@ class ChangeDigests:
                     changed_at=now,
                 )
                 self._digests[key] = digest
-            digest.held.append(_Held(line=line, at=now, completion=completion))
+            digest.held.append(_Held(line=line, at=now, completion=completion, tick=tick))
             digest.checklist, digest.changed_at = change.checklist, now
             self._deliver_soon(bot, digest)
+
+    def claim_thanks(self, member_telegram_id: int, message_id: int) -> bool:
+        """Whether the member may thank from this change message: not if they already did.
+        One thank-you per message whatever the client sends, such as a double tap, several
+        thank-yous shown, or a replayed button. Claims it: ``release_thanks`` gives it back
+        should the thank-you not go out. Kept in memory for ``THANKS_MEMORY``."""
+        now = self._clock()
+        self._thanks = {key: at for key, at in self._thanks.items() if at > now - THANKS_MEMORY}
+        key = (member_telegram_id, message_id)
+        if key in self._thanks:
+            return False
+        self._thanks[key] = now
+        return True
+
+    def release_thanks(self, member_telegram_id: int, message_id: int) -> None:
+        self._thanks.pop((member_telegram_id, message_id), None)
+
+    def has_thanked(self, member_telegram_id: int, message_id: int) -> bool:
+        """Whether the member thanked from this change message: so as not to ask them for a
+        message of their own that could not be sent."""
+        return (member_telegram_id, message_id) in self._thanks
+
+    def thanked(
+        self, recipient_telegram_id: int, list_id: UUID, author_id: UUID, message_id: int
+    ) -> None:
+        """The member thanked the author from the message ``message_id``: if it is a
+        message this instance still edits, its later edits go without the buttons. Removing
+        them from the message now is the caller's part."""
+        key = (recipient_telegram_id, list_id, author_id)
+        for digest in (*self._digests.values(), *self._tasks.values()):
+            if digest.key == key and digest.message_id == message_id:
+                digest.thanked = True
 
     def forget(self, list_id: UUID, recipient: User | None = None) -> None:
         """Drop what has not gone out about a list: to everyone once it is deleted, or to a
@@ -199,7 +242,9 @@ class ChangeDigests:
                     continue  # a change may have been taken back meanwhile
                 now = self._clock()
                 while digest.held and digest.held[0].at + UNDO_WINDOW <= now:
-                    digest.lines.append(digest.held.pop(0).line)
+                    held = digest.held.pop(0)
+                    digest.lines.append(held.line)
+                    digest.ticks.append(held.tick)
                 lines = list(digest.lines)
                 try:
                     await self._request(
@@ -224,7 +269,9 @@ class ChangeDigests:
                             describe(error),
                         )
                         del digest.lines[: digest.shown]
-                        digest.message_id, digest.shown = None, 0
+                        del digest.ticks[: digest.shown]
+                        # A new message: thanks for the old one do not carry over.
+                        digest.message_id, digest.shown, digest.thanked = None, 0, False
                         continue
                     # Not modified: an earlier try went through after all, its answer lost.
                 except AiogramError as error:
@@ -255,17 +302,39 @@ class ChangeDigests:
 
     async def _request(self, bot: Bot, digest: _Digest, text: str) -> None:
         """Send the member's message, or edit it; the next request is spaced from this one's
-        end."""
+        end. An edit without the thanks buttons removes them."""
+        markup = (
+            thanks_keyboard(digest.checklist.id, digest.author)
+            if any(digest.ticks) and not digest.thanked
+            else None
+        )
         try:
             if digest.message_id is None:
-                message = await bot.send_message(digest.recipient.telegram_id, text)
+                message = await bot.send_message(
+                    digest.recipient.telegram_id, text, reply_markup=markup
+                )
                 digest.message_id = message.message_id
             else:
                 await bot.edit_message_text(
-                    text, chat_id=digest.recipient.telegram_id, message_id=digest.message_id
+                    text,
+                    chat_id=digest.recipient.telegram_id,
+                    message_id=digest.message_id,
+                    reply_markup=markup,
                 )
+                if markup is not None and digest.thanked:
+                    await self._drop_buttons(bot, digest, digest.message_id)
         finally:
             digest.tried_at = self._clock()
+
+    async def _drop_buttons(self, bot: Bot, digest: _Digest, message_id: int) -> None:
+        """The member thanked the author while an edit with the buttons was on its way:
+        landing after their removal, it may have put them back. Best effort."""
+        try:
+            await bot.edit_message_reply_markup(
+                chat_id=digest.recipient.telegram_id, message_id=message_id, reply_markup=None
+            )
+        except AiogramError as error:
+            logger.info("Could not remove the thanks buttons: %s", describe(error))
 
     def _take_back(self, digest: _Digest, completion: _Completion, now: float) -> bool:
         """Drop the author's tick or untick of the item that this change reverses, if it is

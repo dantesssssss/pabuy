@@ -2,7 +2,7 @@
 
 import asyncio
 import dataclasses
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 
 import pytest
@@ -13,7 +13,9 @@ from aiogram.exceptions import (
     TelegramNetworkError,
     TelegramRetryAfter,
 )
-from aiogram.methods import EditMessageText, SendMessage
+from aiogram.methods import EditMessageReplyMarkup, EditMessageText, SendMessage, TelegramMethod
+from aiogram.methods.base import TelegramType
+from aiogram.types import InlineKeyboardMarkup
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from bot_harness import FakeTime, RecordingSession
@@ -27,6 +29,7 @@ from checklist_bot.presentation.telegram.digests import (
     MAX_ATTEMPTS,
     MAX_DIGEST_LINES,
     MAX_MESSAGE_LENGTH,
+    THANKS_MEMORY,
     UNDO_WINDOW,
     ChangeDigests,
 )
@@ -454,6 +457,151 @@ async def test_a_deleted_list_takes_everything_pending_about_it_along(w: World) 
     await w.delivered()
 
     assert w.calls() == ["SendMessage"] * 3
+
+
+def buttons(w: World, user: User) -> list[str]:
+    """The buttons under the latest message sent or edited in the user's chat."""
+    renders = [
+        call
+        for call in w.session.requests
+        if isinstance(call, SendMessage | EditMessageText) and call.chat_id == user.telegram_id
+    ]
+    markup = renders[-1].reply_markup
+    assert markup is None or isinstance(markup, InlineKeyboardMarkup)
+    return [] if markup is None else [b.text for row in markup.inline_keyboard for b in row]
+
+
+async def test_a_message_that_reports_a_tick_can_thank_its_author(w: World) -> None:
+    w.report(w.anna, "➕ added Eggs")
+    await w.delivered()
+    assert buttons(w, w.boris) == []
+
+    w.set_done(w.anna, w.item("Milk"), True)
+    await w.delivered()
+    assert buttons(w, w.boris) == ["🙏 Thank you", "✍️ Write to Anna"]
+
+    w.report(w.anna, "➕ added Jam")  # later edits keep them
+    await w.delivered()
+    assert buttons(w, w.boris) == ["🙏 Thank you", "✍️ Write to Anna"]
+
+
+async def test_unticks_and_ticks_taken_back_have_nothing_to_thank_for(w: World) -> None:
+    milk, bread = w.item("Milk"), w.item("Bread")
+    assert bread.set_completed(True, by=w.anna.id, at=START)
+    w.set_done(w.anna, milk, True)
+    w.set_done(w.anna, milk, False)  # the wrong row: taken back at once
+    w.set_done(w.anna, bread, False)
+    await w.delivered()
+
+    assert w.chat(w.boris) == [digest_text(w.groceries, w.anna, ["☐ unticked Bread"])]
+    assert buttons(w, w.boris) == []
+
+
+async def test_after_a_thank_you_the_message_is_edited_without_the_buttons(w: World) -> None:
+    w.set_done(w.anna, w.item("Milk"), True)
+    await w.delivered()
+    [message_id] = [mid for (chat_id, mid) in w.session.messages if chat_id == w.boris.telegram_id]
+
+    w.digests.thanked(w.boris.telegram_id, w.groceries.id, w.anna.id, message_id + 1)
+    w.report(w.anna, "➕ added Eggs")  # thanked from another message: this one keeps them
+    await w.delivered()
+    assert buttons(w, w.boris) == ["🙏 Thank you", "✍️ Write to Anna"]
+
+    w.digests.thanked(w.boris.telegram_id, w.groceries.id, w.anna.id, message_id)
+    w.report(w.anna, "➕ added Jam")
+    await w.delivered()
+    assert buttons(w, w.boris) == []
+
+
+def boris_message_ids(w: World) -> list[int]:
+    return [mid for (chat_id, mid) in w.session.messages if chat_id == w.boris.telegram_id]
+
+
+def test_a_member_thanks_once_from_a_message_unless_the_thank_you_did_not_go_out(
+    w: World,
+) -> None:
+    assert w.digests.claim_thanks(2, 10)
+    assert not w.digests.claim_thanks(2, 10)  # a double tap, or a replayed button
+    assert w.digests.claim_thanks(2, 11)  # another message
+    assert w.digests.claim_thanks(3, 10)  # message 10 of another member's chat
+
+    w.digests.release_thanks(2, 10)  # it did not go out
+    assert not w.digests.has_thanked(2, 10)
+    assert w.digests.claim_thanks(2, 10)
+    assert w.digests.has_thanked(2, 10)
+
+
+async def test_thank_yous_are_forgotten_after_a_while(w: World) -> None:
+    assert w.digests.claim_thanks(2, 10)
+    await w.time.sleep(THANKS_MEMORY - 1)
+    assert not w.digests.claim_thanks(2, 10)
+    await w.time.sleep(1)
+    assert w.digests.claim_thanks(2, 10)
+
+
+async def test_a_message_replacing_a_deleted_one_has_buttons_for_its_own_lines(w: World) -> None:
+    not_found = TelegramBadRequest(
+        method=SOME_CALL, message="Bad Request: message to edit not found"
+    )
+    w.set_done(w.anna, w.item("Milk"), True)
+    await w.delivered()
+    [thanked] = boris_message_ids(w)
+    w.digests.thanked(w.boris.telegram_id, w.groceries.id, w.anna.id, thanked)
+
+    w.session.errors.setdefault(EditMessageText, []).append(not_found)  # Boris deleted it
+    w.set_done(w.anna, w.item("Bread"), True)
+    await w.delivered()
+    assert w.chat(w.boris)[-1] == digest_text(w.groceries, w.anna, ["☑ ticked off Bread"])
+    assert buttons(w, w.boris) == ["🙏 Thank you", "✍️ Write to Anna"]  # not thanked for yet
+
+    w.session.errors.setdefault(EditMessageText, []).append(not_found)  # and that one too
+    w.report(w.anna, "➕ added Jam")
+    await w.delivered()
+    assert w.chat(w.boris)[-1] == digest_text(w.groceries, w.anna, ["➕ added Jam"])
+    assert buttons(w, w.boris) == []  # its only line ticks nothing off
+
+
+class ThanksDuringAnEdit(RecordingSession):
+    """Runs ``during_edit`` once, while the next edit of a message is on its way: what it
+    does reaches Telegram before that edit."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.during_edit: Callable[[], None] | None = None
+
+    async def make_request(
+        self,
+        bot: Bot,
+        method: TelegramMethod[TelegramType],
+        timeout: int | None = None,  # noqa: ASYNC109
+    ) -> TelegramType:
+        if isinstance(method, EditMessageText) and self.during_edit is not None:
+            during_edit, self.during_edit = self.during_edit, None
+            during_edit()
+        return await super().make_request(bot, method, timeout)
+
+
+async def test_buttons_put_back_by_an_edit_on_its_way_during_a_thank_you_are_taken_away(
+    w: World,
+) -> None:
+    w.session = ThanksDuringAnEdit()
+    w.bot = Bot("123456:TEST", session=w.session)
+    w.set_done(w.anna, w.item("Milk"), True)
+    await w.delivered()
+    [message_id] = boris_message_ids(w)
+    w.session.during_edit = lambda: w.digests.thanked(
+        w.boris.telegram_id, w.groceries.id, w.anna.id, message_id
+    )
+
+    w.report(w.anna, "➕ added Eggs")  # its edit still carries the buttons
+    await w.delivered()
+
+    *_, edit, removal = w.session.requests
+    assert isinstance(edit, EditMessageText)
+    assert edit.reply_markup is not None
+    assert isinstance(removal, EditMessageReplyMarkup)
+    assert (removal.chat_id, removal.message_id) == (w.boris.telegram_id, message_id)
+    assert removal.reply_markup is None
 
 
 async def test_no_one_to_tell_sends_nothing(w: World) -> None:

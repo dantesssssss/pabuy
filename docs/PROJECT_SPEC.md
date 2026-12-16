@@ -139,6 +139,21 @@ decorations are left out, even when they are in the same leaflet.
 - **FR-24** Without a Gemini API key on the server, deal search is off and the bot shows
   nothing about it. **Implemented.**
 
+### 3.5 Thanking
+
+- **FR-25** A member who gets a change message that reports a tick, on a shopping or a
+  to-do list, can thank its author. **Implemented**:
+  - **🙏 Thank you** first shows the thank-you, exactly as the author will get it. The
+    phrase is in a random language from `domain/thank_you_phrases.py`. **🎲 Another
+    language** picks a different one, and **✅ Send** sends it.
+  - **✍️ Write** sends a message of one's own instead, of up to 1,000 characters.
+  - A change message can thank once: sending takes its buttons away, and the bot refuses
+    another thank-you from it (a double tap, a second one shown, a replayed button) for a
+    week. That is remembered in memory, so not across a restart. A thank-you that could not
+    be delivered can be tried again.
+  - Only another member of the same list can be thanked, checked on every tap. Nothing is
+    stored.
+
 ## 4. Use cases
 
 | ID    | Use case | Actor | Outline |

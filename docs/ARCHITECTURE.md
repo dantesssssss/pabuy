@@ -22,11 +22,13 @@ src/checklist_bot/
 │       │   ├── lists.py         /lists, /newlist, open, rename, clear done, delete
 │       │   ├── members.py       members screen, remove a member, leave
 │       │   ├── deals.py         deal search: stores screen, Deals screen
+│       │   ├── thanks.py        thanking whoever ticked items off
 │       │   └── items.py         add (plain text), tick/untick, remove
 │       ├── keyboards/
 │       │   ├── checklists.py    CallbackData factories and list keyboards
 │       │   ├── members.py       members and invitation keyboards
-│       │   └── deals.py         stores and Deals screen keyboards
+│       │   ├── deals.py         stores and Deals screen keyboards
+│       │   └── thanks.py        thanks buttons on change messages and thank-yous shown
 │       ├── middlewares/
 │       │   ├── database.py      session per update; builds services
 │       │   ├── user.py          registers the sender; provides current_user
@@ -47,14 +49,17 @@ src/checklist_bot/
 │       ├── user_service.py        UserService.ensure_registered
 │       ├── checklist_service.py   ChecklistService: lists and items
 │       ├── membership_service.py  MembershipService: invitations, joining, leaving, removing
+│       ├── thanks_service.py      ThanksService: who may be thanked, which thank-you
 │       ├── leaflet_import_service.py  LeafletImportService: the daily leaflet import
 │       ├── deal_service.py        DealService: a list's stores, matching items with
 │       │                          offers, new-deal messages
 │       └── access.py              membership checks and the list cap, shared by services
 ├── domain/              business concepts and rules, framework-free
-│   ├── entities/            User, Checklist, ListMember, ListItem, Invitation, Leaflet, Offer
+│   ├── entities/            User, Checklist, ListMember, ListItem, Invitation, Leaflet, Offer;
+│   │                        thanks.py: what a message of one's own may be
 │   ├── enums/               ListType, MemberRole, Store
-│   └── exceptions/          DomainError hierarchy
+│   ├── exceptions/          DomainError hierarchy
+│   └── thank_you_phrases.py the thank-yous, one per language, picked at random
 └── infrastructure/      technical implementations
     ├── deals/
     │   ├── gazetkowo.py     GazetkowoSource: leaflets and their page images from gazetkowo.pl
@@ -234,6 +239,7 @@ there is no need for a container. A service that no update uses, such as
 | Invitation tokens are stored as SHA-256 hashes; the Join button carries the token. | A leaked database cannot be used to join lists. Carrying the token (46 bytes) means accepting re-checks everything from scratch, with no state between the `/start` message and the tap. |
 | `RemoveMember` callbacks name the member by Telegram ID. | Two UUIDs do not fit in 64 bytes. The service resolves the ID and checks membership of that list, so a forged ID can only name a user who is not a member (→ "no longer a member"). |
 | Item changes reach other members as one edited message per member, list and author (`ChangeDigests`), kept in memory and delivered by background tasks. | The user chose notifications (option B) over editing members' open lists. Editing the digest instead of sending a message per tick keeps a shopping trip to one notification; keeping it in memory needs no table, and losing it on restart only means the next change starts a new message. Delivering in the background (found in code review) keeps the author's taps fast, gathers bursts into one edit, and lets a delivery wait out HTTP 429 instead of losing the last line. Each change waits 2 seconds before it goes out (`UNDO_WINDOW`), at the user's request, so a tick set straight back reaches no one; the cost is that the others hear of every change 2 seconds later. |
+| Thanking from the change message: its buttons name the author by Telegram ID, 🙏 shows the thank-you as a reply to that message, and ✅ Send takes the buttons away from the message it replies to (`ChangeDigests.thanked` keeps later edits without them). `ChangeDigests` also remembers, for a week and in memory only, which change messages were thanked from, and refuses a second thank-you from one. Phrases are found by their position in `THANK_YOU_PHRASES`, and nothing is stored in the database. | The user wanted to see what is sent before sending it. A reply links the shown thank-you to its change message without storing anything, as callback data has no room for a message ID beside a list ID and a Telegram ID. One thank-you per message keeps a tap from becoming a stream of messages. The bot enforces it, because taps can be repeated or replayed. Keeping it in memory, like the digests, costs a possible second thank-you after a restart, from a message whose buttons are already gone. The service checks both people share the list on every tap, since the IDs can be forged. |
 | Services return who to notify (`ListChange.notify`); handlers send the notices. | Services stay free of Telegram, notices go out after the commit, and a user who blocked the bot cannot fail someone else's action. |
 | Read models (`ChecklistView`, `ChecklistSummary`) in `application/read_models.py`. | Screens need a list with its items, the actor's role and member names. One object, built by the service, keeps handlers from making several calls, and the overview's counts come from one aggregate query instead of loading every item. |
 | The active list (the one plain text adds to) lives in aiogram FSM memory. | It is a UI convenience, not data: losing it on restart costs one tap. Every action still checks membership in the database. See TELEGRAM_INTEGRATION.md §2. |

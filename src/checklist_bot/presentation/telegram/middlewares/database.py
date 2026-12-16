@@ -11,6 +11,7 @@ from checklist_bot.application.interfaces.deals import ItemMatcher
 from checklist_bot.application.services.checklist_service import ChecklistService
 from checklist_bot.application.services.deal_service import DealService, MatchBudget
 from checklist_bot.application.services.membership_service import MembershipService
+from checklist_bot.application.services.thanks_service import ThanksService
 from checklist_bot.application.services.user_service import UserService
 from checklist_bot.infrastructure.persistence.repositories.checklist_repository import (
     SqlAlchemyChecklistRepository,
@@ -78,4 +79,5 @@ class DatabaseMiddleware(BaseMiddleware):
             data["membership_service"] = MembershipService(
                 checklists, SqlAlchemyInvitationRepository(session), users, uow
             )
+            data["thanks_service"] = ThanksService(checklists, users)
             return await handler(event, data)

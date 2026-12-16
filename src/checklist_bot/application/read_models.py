@@ -116,3 +116,17 @@ class ListChange:
 
     checklist: Checklist
     notify: list[User]
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class Thanks:
+    """A thank-you from the actor to ``recipient`` about a list they share.
+
+    ``index`` is the phrase's position among the thank-you phrases, which the button to send
+    it carries; ``text`` is the phrase, or the actor's own message (``index`` None).
+    """
+
+    checklist: Checklist
+    recipient: User
+    text: str
+    index: int | None = None
