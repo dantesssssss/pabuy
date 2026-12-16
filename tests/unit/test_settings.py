@@ -88,19 +88,23 @@ def test_deal_search_is_off_without_a_gemini_key(monkeypatch: pytest.MonkeyPatch
     monkeypatch.setenv("BOT_TOKEN", FAKE_TOKEN)
     monkeypatch.setenv("GEMINI_API_KEY", "  ")
 
-    assert Settings(_env_file=None).gemini_api_key is None
+    assert Settings(_env_file=None).gemini_api_keys == ()
 
 
-def test_the_gemini_key_is_not_exposed_in_repr(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_several_gemini_keys_are_kept_in_order_and_not_exposed_in_repr(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     monkeypatch.setenv("BOT_TOKEN", FAKE_TOKEN)
-    monkeypatch.setenv("GEMINI_API_KEY", "gemini-secret-key")
+    monkeypatch.setenv("GEMINI_API_KEY", " gemini-key-one, gemini-key-two,,gemini-key-one ")
 
     settings = Settings(_env_file=None)
 
-    assert settings.gemini_api_key is not None
-    assert settings.gemini_api_key.get_secret_value() == "gemini-secret-key"
-    assert "gemini-secret-key" not in repr(settings)
-    assert "gemini-secret-key" not in str(settings.model_dump())
+    assert [key.get_secret_value() for key in settings.gemini_api_keys] == [
+        "gemini-key-one",
+        "gemini-key-two",
+    ]
+    assert "gemini-key" not in repr(settings)
+    assert "gemini-key" not in str(settings.model_dump())
 
 
 def test_a_model_name_copied_from_googles_list_is_accepted(
@@ -155,8 +159,10 @@ def test_env_example_documents_every_setting(example: Path) -> None:
         if line.strip() and not line.lstrip().startswith("#")
     }
 
-    expected = {name.upper() for name in Settings.model_fields} | SERVER_ONLY_SETTINGS[example]
-    assert documented == expected
+    variables = {
+        str(field.validation_alias or name).upper() for name, field in Settings.model_fields.items()
+    }
+    assert documented == variables | SERVER_ONLY_SETTINGS[example]
 
 
 def test_the_server_keeps_its_database_where_the_service_may_write() -> None:

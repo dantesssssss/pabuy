@@ -16,7 +16,7 @@ from dataclasses import dataclass
 
 import aiohttp
 from aiogram.exceptions import TelegramUnauthorizedError
-from pydantic import SecretStr, ValidationError
+from pydantic import ValidationError
 
 from checklist_bot.application.interfaces.deals import ItemMatcher
 from checklist_bot.application.services.deal_service import DealService
@@ -84,7 +84,7 @@ async def run(settings: Settings) -> None:
     async with AsyncExitStack() as resources:
         resources.push_async_callback(engine.dispose)
         matcher: ItemMatcher | None = None
-        if settings.gemini_api_key is not None:
+        if settings.gemini_api_keys:
             http = await resources.enter_async_context(
                 aiohttp.ClientSession(
                     timeout=BOT_GEMINI_TIMEOUT, headers={"User-Agent": USER_AGENT}
@@ -94,7 +94,6 @@ async def run(settings: Settings) -> None:
                 gemini_client(
                     http,
                     settings,
-                    settings.gemini_api_key,
                     max_attempts=BOT_GEMINI_ATTEMPTS,
                     max_retry_delay=BOT_GEMINI_MAX_RETRY_DELAY,
                 )
@@ -116,14 +115,13 @@ async def run(settings: Settings) -> None:
 def gemini_client(
     http: aiohttp.ClientSession,
     settings: Settings,
-    api_key: SecretStr,
     *,
     max_attempts: int = MAX_ATTEMPTS,
     max_retry_delay: float = MAX_RETRY_DELAY_SECONDS,
 ) -> GeminiClient:
     return GeminiClient(
         http,
-        api_key=api_key.get_secret_value(),
+        api_keys=[key.get_secret_value() for key in settings.gemini_api_keys],
         model=settings.gemini_model,
         min_interval=settings.gemini_min_interval_seconds,
         max_attempts=max_attempts,
@@ -139,7 +137,7 @@ async def run_deals(settings: Settings, stores: Sequence[Store] = tuple(Store)) 
     Gemini's used-up daily quota or its being too busy is no failure: the rest waits for the
     next run. Messages are best effort.
     """
-    if settings.gemini_api_key is None:
+    if not settings.gemini_api_keys:
         # Deal search is optional: a server without a key is configured, not broken.
         logger.info("Deal search is off: GEMINI_API_KEY is not set")
         return 0
@@ -148,7 +146,7 @@ async def run_deals(settings: Settings, stores: Sequence[Store] = tuple(Store)) 
         async with aiohttp.ClientSession(
             timeout=DEALS_HTTP_TIMEOUT, headers={"User-Agent": USER_AGENT}
         ) as http:
-            gemini = gemini_client(http, settings, settings.gemini_api_key)
+            gemini = gemini_client(http, settings)
             async with create_session_factory(engine)() as session:
                 deals = SqlAlchemyDealRepository(session)
                 uow = SqlAlchemyUnitOfWork(session)
