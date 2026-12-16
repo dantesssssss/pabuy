@@ -13,6 +13,7 @@ from checklist_bot.application.read_models import (
     DealsView,
     InvitationPreview,
     MembersView,
+    Thanks,
 )
 from checklist_bot.domain.entities import MAX_MEMBERS_PER_LIST, Checklist, ListItem, Offer, User
 from checklist_bot.domain.entities.invitation import INVITATION_LIFETIME
@@ -203,6 +204,59 @@ def digest_text(checklist: Checklist, author: User, lines: Sequence[str]) -> str
         f"✏️ {_name(author)} changed {TYPE_ICONS[checklist.list_type]} {_list(checklist)}:\n"
         f"{changes}\n\nSee the whole list with /lists."
     )
+
+
+# --- Thanking whoever ticked items off ---
+
+THANKS_CANCELLED = "Cancelled. Nothing was sent."
+
+
+def thanks_text(sender: User, thanks: Thanks) -> str:
+    """What the person thanked gets: a thank-you phrase, or the sender's own message."""
+    about = f"{TYPE_ICONS[thanks.checklist.list_type]} {_list(thanks.checklist)}"
+    if thanks.index is None:
+        return f"💬 {_name(sender)} about {about}:\n{html.quote(thanks.text)}"
+    return f"💛 {_name(sender)} thanks you for {about}:\n{html.quote(thanks.text)}"
+
+
+def thanks_preview_text(sender: User, thanks: Thanks) -> str:
+    """The thank-you shown before sending: exactly what the other person will get."""
+    return (
+        f"{_name(thanks.recipient)} will get:\n"
+        f"<blockquote>{thanks_text(sender, thanks)}</blockquote>"
+    )
+
+
+def thanks_sent_text(sender: User, thanks: Thanks) -> str:
+    return (
+        f"✅ Sent to {_name(thanks.recipient)}:\n"
+        f"<blockquote>{thanks_text(sender, thanks)}</blockquote>"
+    )
+
+
+def write_thanks_prompt(checklist: Checklist, recipient: User) -> str:
+    return (
+        f"✍️ Write your message to {_name(recipient)} about "
+        f"{TYPE_ICONS[checklist.list_type]} {_list(checklist)}. Send /cancel to stop."
+    )
+
+
+def already_thanked_alert(recipient: User) -> str:
+    """For a button tap's alert, which is plain text, not HTML."""
+    return f"You already thanked {display_name(recipient)} for these changes."
+
+
+def already_thanked_text(recipient: User) -> str:
+    return f"You already thanked {_name(recipient)} for these changes."
+
+
+def unreachable_alert(recipient: User) -> str:
+    """For a button tap's alert, which is plain text, not HTML."""
+    return f"Couldn't reach {display_name(recipient)}: they may have blocked the bot."
+
+
+def unreachable_text(recipient: User) -> str:
+    return f"Couldn't reach {_name(recipient)}: they may have blocked the bot."
 
 
 def deal_stores_line(stores: Collection[Store]) -> str:

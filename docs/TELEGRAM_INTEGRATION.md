@@ -57,6 +57,7 @@ outer middlewares → router filters → inner middlewares → handler
   | `lists.py` | `/lists`, `/newlist`, the name while creating or renaming a list, and the list buttons. |
   | `members.py` | The members screen: remove a member, leave a list. |
   | `deals.py` | Deal search: the stores screen and the Deals screen of a shopping list. Included even without a Gemini key, to refuse buttons left from before. |
+  | `thanks.py` | The thanks buttons under change messages: a thank-you shown, sent, or a message of one's own (§7). |
   | `items.py` | Item buttons, and **any other plain text**, which adds items. Must stay last. |
 
 - **Filters:** `CommandStart()`, `Command("lists")`, `F.text`, FSM states, and
@@ -79,7 +80,7 @@ outer middlewares → router filters → inner middlewares → handler
 
 ### Conversation state
 
-Two pieces of per-user state live in aiogram's FSM, with the default in-memory storage:
+Three pieces of per-user state live in aiogram's FSM, with the default in-memory storage:
 
 - **Waiting for a list name.** Choosing a type in `/newlist` sets the state
   `NewListForm.name`, and **🏷 Rename** sets `RenameForm.name` (with the list's ID in the
@@ -90,6 +91,10 @@ Two pieces of per-user state live in aiogram's FSM, with the default in-memory s
   (`middlewares/pending_input.py`; 🏷 Rename and the type buttons of `/newlist` then set
   their own), so after tapping an older message the next text adds items instead of naming
   a list.
+- **Waiting for a message of one's own.** **✍️ Write** under a change message, or under a
+  thank-you shown, sets `ThanksForm.text`, with the list, the person to thank and the change
+  message in the state data. The next plain text is sent to them. A message that is empty
+  or too long keeps the state. Commands and buttons clear it, as above.
 - **The active list.** Opening, creating or changing a list remembers its ID
   (`presentation/telegram/active_list.py`). Plain text outside any state adds items to it;
   without one, the bot replies with how to open a list. Deleting the list, or losing access
@@ -216,6 +221,9 @@ Tapping a callback button sends a `callback_query` carrying the button's `callba
   | `DealStores` | `ds` | `list_id` | 35 bytes |
   | `SetDealStore` | `dw` | `list_id`, `store`, `watch` | 47 bytes |
   | `TurnOffDeals` | `dx` | `list_id` | 35 bytes |
+  | `Thank` | `ty` | `list_id`, `telegram_id`, `instead_of` (-1 = none) | 56 bytes, with fewer than 1,000 phrases |
+  | `SendThanks` | `tx` | `list_id`, `telegram_id`, `index` | 56 bytes, with fewer than 1,000 phrases |
+  | `WriteThanks` | `tw` | `list_id`, `telegram_id`, `from_preview` | 54 bytes |
 
   `RemoveMember` names the member by Telegram ID (at most 16 digits) because a second UUID
   would not fit; the service looks the user up and checks they are a member of that list.
@@ -394,6 +402,25 @@ Each member has their own copy of the list message in their own chat. When Anna 
   still being handled, then pending deliveries get another five seconds, enough for the
   changes still in their undo window, before they are cancelled. Times come from the
   monotonic clock, so a correction of the server's clock cannot hold notices back.
+- **Thanking:** a message that reports a tick (on any list type) carries **🙏 Thank you**
+  and **✍️ Write to …**, kept on later edits (`handlers/thanks.py`). 🙏 replies to the
+  change message with the thank-you as the author will get it, in a random language, with
+  **✅ Send**, **🎲 Another language** and **✍️ Write my own**. The buttons name the author
+  by Telegram ID, and the service checks on every tap that both people are members of the
+  list. A thank-you is sent with Boris's tap, not by the digest's background task. If the
+  author blocked the bot, the tap's alert says so and the buttons stay.
+- **One thank-you per change message**, kept by the bot rather than by the buttons:
+  - `ChangeDigests.claim_thanks` records (member's chat, change message ID) before
+    sending, and refuses a second claim for a week (`THANKS_MEMORY`). This covers a double
+    tap, a second thank-you shown, and a replayed button. A delivery that fails gives the
+    claim back. 🙏, 🎲 and ✍️ refuse up front once thanked.
+  - ✅ Send needs the shown thank-you to be a reply to its change message, or it is refused
+    as out of date.
+  - Sending takes the buttons away from the change message, and `ChangeDigests.thanked`
+    keeps later edits without them. An edit that was on its way with the buttons is
+    followed by another removal.
+  - A message that replaces a deleted one starts afresh: buttons only if its own lines
+    report a tick.
 - **Not done:** other members' open list messages are not edited (option A), and there is
   no 🔄 button (C). A member sees the current state by opening the list again; the notice
   says so ("See the whole list with /lists").

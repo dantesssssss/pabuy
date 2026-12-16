@@ -16,6 +16,7 @@ from checklist_bot.presentation.telegram.handlers import (
     lists,
     members,
     start,
+    thanks,
 )
 from checklist_bot.presentation.telegram.middlewares.database import DatabaseMiddleware
 from checklist_bot.presentation.telegram.middlewares.pending_input import abandon_pending_input
@@ -79,6 +80,7 @@ def create_dispatcher(
         lists.create_router(),
         members.create_router(),
         deals.create_router(),
+        thanks.create_router(),
         items.create_router(),
     )
     dispatcher.startup.register(set_bot_commands)

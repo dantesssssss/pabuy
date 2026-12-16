@@ -63,6 +63,16 @@ class MemberNotFoundError(DomainError):
     default_message = "They are no longer a member of this list."
 
 
+class InvalidThanksMessageError(DomainError):
+    default_message = "That message is not valid."
+
+
+class ThanksOutOfDateError(DomainError):
+    """A thank-you shown before the phrases changed, in a deploy."""
+
+    default_message = "This thank-you is out of date: tap 🙏 Thank you again."
+
+
 class DealsNotAvailableError(DomainError):
     default_message = "Deal search is for shopping lists."
 
@@ -85,11 +95,13 @@ __all__ = [
     "InvalidItemTitleError",
     "InvalidLeafletDataError",
     "InvalidListNameError",
+    "InvalidThanksMessageError",
     "ItemNotFoundError",
     "ListFullError",
     "ListNotFoundError",
     "MemberNotFoundError",
     "PermissionDeniedError",
+    "ThanksOutOfDateError",
     "TooManyListsError",
     "TooManyMembersError",
 ]

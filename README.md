@@ -110,6 +110,10 @@ In a private chat with the bot:
   going, the same message is updated instead of sending new ones, so a shopping trip makes
   one notification. Each change goes out after 2 seconds, so ticking the wrong item and
   unticking it right away tells no one.
+- A change message that reports a tick has **🙏 Thank you**: it shows a thank-you in a
+  random language, exactly as the other person will get it. Send it, roll **🎲 Another
+  language**, or **✍️ Write** a message of your own. Add phrases to
+  `src/checklist_bot/domain/thank_you_phrases.py`.
 
 Both people must have started the bot. Opening the invitation link takes care of that.
 
@@ -155,6 +159,7 @@ uv run alembic upgrade head      # apply migrations
 | Sharing: invitations, joining, members, leaving, renaming | Done           |
 | Change notices for the other members of a shared list    | Done            |
 | A tick undone within 2 seconds is not reported to the others | Done        |
+| Thanking whoever ticked items off, in a random language or one's own words | Done |
 | Editing other members' open list messages in place       | Not planned yet |
 | Running on a Linux server: systemd service, deploy script, daily backups | Done |
 | Telegram alert to the admin when the bot or a backup fails | Done |
