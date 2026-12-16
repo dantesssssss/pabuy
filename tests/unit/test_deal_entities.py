@@ -5,7 +5,13 @@ from datetime import UTC, date, datetime
 import pytest
 
 from checklist_bot.domain.entities import Leaflet, Offer
-from checklist_bot.domain.entities.deals import MAX_PRODUCT_LENGTH, cheapest_first, store_date
+from checklist_bot.domain.entities.deals import (
+    MAX_PRODUCT_LENGTH,
+    OfferSearch,
+    cheapest_first,
+    fold,
+    store_date,
+)
 from checklist_bot.domain.enums import Store
 from checklist_bot.domain.exceptions import InvalidLeafletDataError
 
@@ -140,3 +146,56 @@ def test_an_offer_runs_from_its_first_day_to_its_last() -> None:
     made = offer(valid_from=date(2026, 12, 15), valid_until=date(2026, 12, 16))
 
     assert [made.runs_on(date(2026, 12, d)) for d in (14, 15, 16, 17)] == [False, True, True, False]
+
+
+@pytest.mark.parametrize(
+    ("text", "folded"),
+    [
+        ("ŁACIATE Masło 3,2%", "laciate maslo 3 2"),
+        ("Żółty ser \u2013 plastry", "zolty ser plastry"),  # an en dash
+        ("Coca-Cola 0,5l", "coca cola 0 5l"),
+        ("Milka™ czekolada", "milka czekolada"),  # not "milkaTM"
+        ("  молоко  ", "молоко"),
+        ("!!!", ""),
+    ],
+)
+def test_text_is_folded_to_letters_and_digits_without_case_or_accents(
+    text: str, folded: str
+) -> None:
+    assert fold(text) == folded
+
+
+def test_a_search_word_finds_offers_with_a_word_starting_like_it() -> None:
+    names = [
+        "Serek wiejski 200 g",
+        "Deser czekoladowy",
+        "Filet z kurczaka",
+        "Papier toaletowy 8 rolek",
+        "Papier do pieczenia",
+        "ŁACIATE Mleko 3,2%",
+        "Pomidory krojone",
+        "Pomidory w kawałkach, krojone",
+    ]
+    search = OfferSearch(offer(product=name) for name in names)
+
+    def found(*words: str) -> list[str]:
+        return [o.product for o, _ in search.find(words)]
+
+    assert found("ser") == ["Serek wiejski 200 g"]  # not "Deser"
+    assert found("kurczak") == ["Filet z kurczaka"]
+    assert found("papier toalet") == ["Papier toaletowy 8 rolek"]
+    assert found("pomidor krojon") == ["Pomidory krojone"]  # each part a beginning, in a row
+    assert found("Łaciate", "kurczak") == ["Filet z kurczaka", "ŁACIATE Mleko 3,2%"]
+    assert found() == []
+    assert found("", "!!") == []
+
+
+def test_each_offer_found_says_how_specific_its_word_was() -> None:
+    search = OfferSearch([offer(product="Ser żółty Gouda"), offer(product="Serek wiejski")])
+
+    found = search.find(["ser", "ser zolty"])
+
+    assert [(o.product, length) for o, length in found] == [
+        ("Ser żółty Gouda", len("ser zolty")),
+        ("Serek wiejski", len("ser")),
+    ]

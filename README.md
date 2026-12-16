@@ -81,8 +81,9 @@ timer runs it every morning. The first run reads every current leaflet, a few hu
 requests; if the free tier's daily quota runs out, the next run continues.
 
 In the bot, open a shopping list and tap **🏷 Find deals** to pick stores. The open items'
-names are then sent to Gemini to find them in the offers, when someone opens **🏷 Deals**
-or in the morning run. Without `GEMINI_API_KEY` the bot shows nothing about deal search.
+names are then matched with the offers, when someone opens **🏷 Deals** or in the morning
+run: Gemini names search words for each new item once, the bot finds the offers with
+those words, and Gemini picks the right ones among them. Without `GEMINI_API_KEY` the bot shows nothing about deal search.
 
 The bot does not migrate the database itself. Without `alembic upgrade head`, every update
 fails with `no such table`. On a server, the systemd service runs the migrations before

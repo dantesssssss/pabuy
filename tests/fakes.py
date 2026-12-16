@@ -19,7 +19,7 @@ from checklist_bot.domain.entities import (
     Offer,
     User,
 )
-from checklist_bot.domain.entities.deals import cheapest_first
+from checklist_bot.domain.entities.deals import cheapest_first, fold
 from checklist_bot.domain.enums import Store
 
 
@@ -193,6 +193,7 @@ class FakeDealRepository:
         self.matched_at: dict[UUID, datetime | None] = {}
         self.saved_at: dict[UUID, datetime] = {}  # offer ID to when it was saved
         self.notified_at: dict[tuple[UUID, Store], datetime] = {}
+        self.words: dict[UUID, list[str]] = {}  # item ID to its search words
 
     async def leaflets_of(self, store: Store) -> dict[str, Leaflet]:
         return {
@@ -308,27 +309,49 @@ class FakeDealRepository:
         for store in self._checklists.lists[list_id].deal_stores if stores is None else stores:
             self.notified_at[(list_id, store)] = at
 
+    async def search_words(self, item_ids: Collection[UUID]) -> dict[UUID, list[str]]:
+        return {i: list(self.words[i]) for i in item_ids if i in self.words}
+
+    async def save_search_words(self, words: Mapping[UUID, Sequence[str]]) -> None:
+        for item_id, found in words.items():
+            if item_id in self._items.items:
+                self.words[item_id] = list(found)
+
 
 class FakeItemMatcher:
-    """Matches an item with the offers whose product starts with a word planted for it."""
+    """Matches an item with those of its candidates whose product starts with a word planted
+    for it. Its search word is that word, or the title itself when none is planted, so that
+    an unplanted item still reaches ``match`` when offers start like its title."""
 
     def __init__(self) -> None:
         self.words: dict[str, str] = {}  # item title to the first word of its products
-        self.calls: list[tuple[list[str], list[str]]] = []
+        self.word_calls: list[list[str]] = []  # titles asked for search words
+        self.calls: list[tuple[list[str], list[str]]] = []  # item titles, candidate products
         self.failure: Exception | None = None
-        # Runs while the model "thinks", to change the list meanwhile.
+        # Runs while the model "thinks" about a match, to change the list meanwhile.
         self.meanwhile: Callable[[], Awaitable[None]] | None = None
 
+    async def search_words(self, titles: Sequence[str]) -> dict[str, list[str]]:
+        self.word_calls.append(list(titles))
+        if self.failure is not None:
+            raise self.failure
+        return {title: [fold(self.words.get(title, title))] for title in titles}
+
     async def match(
-        self, items: Sequence[ListItem], offers: Sequence[Offer]
+        self, candidates: Sequence[tuple[ListItem, Sequence[Offer]]]
     ) -> dict[UUID, list[UUID]]:
-        self.calls.append(([i.title for i in items], [o.product for o in offers]))
+        self.calls.append(
+            (
+                [item.title for item, _ in candidates],
+                [o.product for _, offers in candidates for o in offers],
+            )
+        )
         if self.meanwhile is not None:
             await self.meanwhile()
         if self.failure is not None:
             raise self.failure
         found: dict[UUID, list[UUID]] = {}
-        for item in items:
+        for item, offers in candidates:
             word = self.words.get(item.title)
             ids = [o.id for o in offers if word and o.product.startswith(word)]
             if ids:

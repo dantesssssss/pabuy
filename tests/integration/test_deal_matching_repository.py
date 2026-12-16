@@ -281,3 +281,25 @@ async def test_news_is_told_per_store_and_a_kept_store_keeps_its_time(
 
         await deals.set_notified_at(groceries.id, NOW, stores=[Store.HEBE])
         assert await deals.new_deals(groceries.id, today=TODAY) == {milk.id: [lidl, hebe]}
+
+
+async def test_search_words_are_saved_per_item_and_go_with_it(
+    session_factory: SessionFactory,
+) -> None:
+    async with session_factory() as session, session.begin():
+        _, [milk, bread, gone] = await shopping_list(session, "молоко", "xyz", "Chleb")
+        deals = SqlAlchemyDealRepository(session)
+        items = SqlAlchemyItemRepository(session)
+        await items.delete(gone.id)  # deleted while the model named its words
+
+        await deals.save_search_words({milk.id: ["mleko"], bread.id: [], gone.id: ["chleb"]})
+        await deals.save_search_words({milk.id: ["mleko", "mleczko"]})
+
+        assert await deals.search_words([milk.id, bread.id, gone.id]) == {
+            milk.id: ["mleko", "mleczko"],
+            bread.id: [],  # asked, nothing usable: not asked again
+        }
+        assert await deals.search_words([]) == {}
+
+        await items.delete(milk.id)
+        assert await deals.search_words([milk.id]) == {}

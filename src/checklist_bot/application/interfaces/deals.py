@@ -90,9 +90,19 @@ class OfferExtractor(Protocol):
 
 
 class ItemMatcher(Protocol):
+    """Matches list items with offers in two steps, so that the AI model never reads every
+    offer: search words for each item name, which find a few candidate offers without it
+    (``OfferSearch``), and then which of an item's candidates are that product."""
+
+    async def search_words(self, titles: Sequence[str]) -> dict[str, list[str]]:
+        """For each item name, in whatever language, the Polish words or word beginnings
+        that leaflets' names of such a product contain, folded (``fold``). Every title has
+        an entry: an empty list when the model had no usable words for it, or none at all."""
+        ...
+
     async def match(
-        self, items: Sequence[ListItem], offers: Sequence[Offer]
+        self, candidates: Sequence[tuple[ListItem, Sequence[Offer]]]
     ) -> dict[UUID, list[UUID]]:
-        """For each item, the IDs of the offers that are that product, whatever language the
-        item is written in. Items without any are left out."""
+        """For each item, the IDs of those of its own candidate offers that are that
+        product. Items without any are left out."""
         ...

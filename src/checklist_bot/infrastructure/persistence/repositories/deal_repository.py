@@ -6,7 +6,17 @@ from datetime import date, datetime
 from typing import Any, cast
 from uuid import UUID
 
-from sqlalchemy import ColumnElement, CursorResult, and_, delete, exists, or_, select, update
+from sqlalchemy import (
+    ColumnElement,
+    CursorResult,
+    and_,
+    delete,
+    exists,
+    insert,
+    or_,
+    select,
+    update,
+)
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from checklist_bot.domain.entities import Leaflet, Offer
@@ -15,6 +25,7 @@ from checklist_bot.domain.enums import Store
 from checklist_bot.infrastructure.persistence.models import (
     ChecklistModel,
     ItemDealModel,
+    ItemSearchWordsModel,
     LeafletModel,
     ListDealStoreModel,
     ListItemModel,
@@ -119,6 +130,31 @@ class SqlAlchemyDealRepository:
         if stores is not None:
             query = query.where(ListDealStoreModel.store.in_(stores))
         await self._session.execute(query.values(notified_at=at))
+
+    async def search_words(self, item_ids: Collection[UUID]) -> dict[UUID, list[str]]:
+        if not item_ids:
+            return {}
+        rows = await self._session.execute(
+            select(ItemSearchWordsModel.item_id, ItemSearchWordsModel.words).where(
+                ItemSearchWordsModel.item_id.in_(item_ids)
+            )
+        )
+        return {item_id: list(words) for item_id, words in rows}
+
+    async def save_search_words(self, words: Mapping[UUID, Sequence[str]]) -> None:
+        if not words:
+            return
+        existing = set(
+            await self._session.scalars(select(ListItemModel.id).where(ListItemModel.id.in_(words)))
+        )
+        await self._session.execute(
+            delete(ItemSearchWordsModel).where(ItemSearchWordsModel.item_id.in_(existing))
+        )
+        if existing:
+            await self._session.execute(
+                insert(ItemSearchWordsModel),
+                [{"item_id": item_id, "words": list(words[item_id])} for item_id in existing],
+            )
 
     async def replace_matches(
         self, list_id: UUID, matches: Mapping[UUID, Sequence[UUID]], *, matched_at: datetime

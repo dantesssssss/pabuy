@@ -1,5 +1,5 @@
-"""ORM models for deal search: ``leaflets``, ``offers``, ``list_deal_stores`` and
-``item_deals``.
+"""ORM models for deal search: ``leaflets``, ``offers``, ``list_deal_stores``,
+``item_deals`` and ``item_search_words``.
 
 Validity dates are ``DATE`` columns holding Polish calendar dates, as leaflets print them,
 not UTC instants (see docs/DATABASE.md §1). SQLite stores them as ISO text, which compares
@@ -9,7 +9,17 @@ in date order.
 from datetime import date, datetime
 from uuid import UUID
 
-from sqlalchemy import Boolean, CheckConstraint, Date, Enum, ForeignKey, Index, Integer, String
+from sqlalchemy import (
+    JSON,
+    Boolean,
+    CheckConstraint,
+    Date,
+    Enum,
+    ForeignKey,
+    Index,
+    Integer,
+    String,
+)
 from sqlalchemy.orm import Mapped, mapped_column
 
 from checklist_bot.domain.enums import Store
@@ -100,3 +110,16 @@ class ItemDealModel(Base):
     offer_id: Mapped[UUID] = mapped_column(
         ForeignKey("offers.id", ondelete="CASCADE"), primary_key=True, index=True
     )
+
+
+class ItemSearchWordsModel(Base):
+    """The search words the AI model gave for a list item, which find its candidate offers.
+    Kept per item, never shared: the prompt held the list's other item names too."""
+
+    __tablename__ = "item_search_words"
+
+    item_id: Mapped[UUID] = mapped_column(
+        ForeignKey("list_items.id", ondelete="CASCADE"), primary_key=True
+    )
+    # Folded words; an empty list when the model had none worth keeping.
+    words: Mapped[list[str]] = mapped_column(JSON)

@@ -194,3 +194,12 @@ class DealRepository(Protocol):
         """The list's members know of the deals in offers saved up to ``at`` by ``stores``
         (by default every store the list watches)."""
         ...
+
+    async def search_words(self, item_ids: Collection[UUID]) -> dict[UUID, list[str]]:
+        """The items' saved search words, by item ID. Items never asked about are left out."""
+        ...
+
+    async def save_search_words(self, words: Mapping[UUID, Sequence[str]]) -> None:
+        """Save items' search words, replacing any they had. Items deleted meanwhile are
+        skipped. They go when their item does."""
+        ...

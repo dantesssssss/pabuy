@@ -39,6 +39,7 @@ from checklist_bot.infrastructure.deals.gemini import (
     item_matches,
     offer_drafts,
     parse_price,
+    search_words_answer,
 )
 
 API_KEY = "test-gemini-key"
@@ -498,45 +499,98 @@ def offers(*products: str) -> list[Offer]:
     ]
 
 
-async def test_the_matcher_numbers_items_and_offers_and_reads_the_numbers_back(
+async def test_search_words_are_asked_for_numbered_titles_and_folded(
     client: GeminiClient, api: FakeApi
 ) -> None:
-    milk, bread = list_items("молоко", "Chleb")
-    uht, butter = offers("Mleko UHT 1 l", "Masło 200 g")
-    api.replies = [(200, answer({"matches": [{"item": 0, "offers": [0]}]}))]
+    api.replies = [
+        (200, answer({"items": [{"item": 0, "words": ["Mleko", "MLEKO", "Mleczko"]}]})),
+    ]
 
-    found = await GeminiItemMatcher(client).match([milk, bread], [uht, butter])
+    words = await GeminiItemMatcher(client).search_words(["молоко", "Chleb"])
 
-    assert found == {milk.id: [uht.id]}
+    assert words == {"молоко": ["mleko", "mleczko"], "Chleb": []}  # Chleb was left out
+    [(_, _, body)] = api.requests
+    assert "0: молоко\n1: Chleb" in body["contents"][0]["parts"][0]["text"]
+
+
+async def test_no_titles_ask_nothing(client: GeminiClient, api: FakeApi) -> None:
+    assert await GeminiItemMatcher(client).search_words([]) == {}
+    assert api.requests == []
+
+
+def test_short_overlong_and_surplus_search_words_are_dropped() -> None:
+    data = {
+        "items": [
+            {"item": 0, "words": ["ml", "Masło", 7, "x" * 41, "masło", "1 l", "3,2%", "500"]},
+            {"item": 1, "words": [f"word{n}" for n in range(7)]},
+            {"item": 2, "words": ["ok"]},
+            {"item": 9, "words": ["mleko"]},
+            {"item": True, "words": ["mleko"]},
+            {"item": 0},
+            "not a row",
+        ]
+    }
+
+    words = search_words_answer(data, ["masło", "many", "short"])
+
+    assert words == {
+        "masło": ["maslo"],
+        "many": ["word0", "word1", "word2", "word3", "word4"],
+        "short": [],  # answered with nothing worth keeping: cached as such
+    }
+
+
+def test_an_answer_without_an_items_list_is_an_error() -> None:
+    with pytest.raises(ExtractionError):
+        search_words_answer({"matches": []}, ["Mleko"])
+
+
+async def test_each_item_is_sent_with_its_own_candidates_numbered_through_the_request(
+    client: GeminiClient, api: FakeApi
+) -> None:
+    milk, butter_item = list_items("молоко", "masło")
+    uht, fresh, butter = offers("Mleko UHT 1 l", "Mleko świeże", "Masło 200 g")
+    api.replies = [
+        (200, answer({"matches": [{"item": 0, "offers": [1]}, {"item": 1, "offers": [2]}]}))
+    ]
+
+    found = await GeminiItemMatcher(client).match([(milk, [uht, fresh]), (butter_item, [butter])])
+
+    assert found == {milk.id: [fresh.id], butter_item.id: [butter.id]}
     [(_, _, body)] = api.requests
     prompt = body["contents"][0]["parts"][0]["text"]
-    assert "0: молоко\n1: Chleb" in prompt
-    assert "0: Mleko UHT 1 l | 2.79 zł\n1: Masło 200 g | 1+1 gratis" in prompt
+    assert (
+        "Item 0: молоко\n  0: Mleko UHT 1 l | 2.79 zł\n  1: Mleko świeże | 2.79 zł\n"
+        "Item 1: masło\n  2: Masło 200 g | 1+1 gratis"
+    ) in prompt
 
 
-async def test_many_offers_are_sent_in_parts_and_numbered_per_part(
+async def test_many_candidates_are_sent_in_parts_never_splitting_an_item(
     client: GeminiClient, api: FakeApi, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(gemini, "MAX_OFFERS_PER_MATCH", 2)
-    [milk] = list_items("Mleko")
-    uht, butter, fresh = offers("Mleko UHT", "Masło", "Mleko świeże")
+    monkeypatch.setattr(gemini, "MAX_OFFERS_PER_MATCH", 3)
+    milk, butter_item, bread = list_items("Mleko", "Masło", "Chleb")
+    uht, fresh, butter, rye = offers("Mleko UHT", "Mleko świeże", "Masło", "Chleb żytni")
     api.replies = [
-        (200, answer({"matches": [{"item": 0, "offers": [0]}]})),
+        (200, answer({"matches": [{"item": 0, "offers": [0]}, {"item": 1, "offers": [2]}]})),
         (200, answer({"matches": [{"item": 0, "offers": [0]}]})),
     ]
 
-    found = await GeminiItemMatcher(client).match([milk], [uht, butter, fresh])
+    found = await GeminiItemMatcher(client).match(
+        [(milk, [uht, fresh]), (butter_item, [butter]), (bread, [rye])]
+    )
 
-    assert found == {milk.id: [uht.id, fresh.id]}
-    assert len(api.requests) == 2
+    assert found == {milk.id: [uht.id], butter_item.id: [butter.id], bread.id: [rye.id]}
+    second = api.requests[1][2]["contents"][0]["parts"][0]["text"]
+    assert "Item 0: Chleb\n  0: Chleb żytni" in second
 
 
-def test_numbers_that_were_never_given_are_dropped() -> None:
+def test_numbers_not_given_under_that_item_are_dropped() -> None:
     milk, bread = list_items("Mleko", "Chleb")
-    uht, fresh = offers("Mleko UHT", "Mleko świeże")
+    uht, fresh, rye = offers("Mleko UHT", "Mleko świeże", "Chleb żytni")
     data = {
         "matches": [
-            {"item": 0, "offers": [1, 1, 7, -1, True, "0"]},
+            {"item": 0, "offers": [1, 1, 2, 7, -1, True, "0"]},  # 2 is under Chleb
             {"item": 5, "offers": [0]},
             {"item": True, "offers": [0]},
             {"item": 1, "offers": []},
@@ -545,9 +599,9 @@ def test_numbers_that_were_never_given_are_dropped() -> None:
         ]
     }
 
-    assert item_matches(data, [milk, bread], [uht, fresh]) == {milk.id: [fresh.id]}
+    assert item_matches(data, [(milk, [uht, fresh]), (bread, [rye])]) == {milk.id: [fresh.id]}
 
 
 def test_an_answer_without_a_matches_list_is_an_error() -> None:
     with pytest.raises(ExtractionError):
-        item_matches({"offers": []}, list_items("Mleko"), offers("Mleko"))
+        item_matches({"offers": []}, [(list_items("Mleko")[0], offers("Mleko"))])

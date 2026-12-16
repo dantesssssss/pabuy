@@ -1,6 +1,7 @@
 """Deal search on shopping lists: choosing stores, when items are matched with offers, and
 what happens when the AI model cannot be asked."""
 
+from collections.abc import Sequence
 from datetime import UTC, date, datetime, timedelta
 from uuid import UUID, uuid4
 
@@ -11,11 +12,13 @@ from checklist_bot.application.interfaces.deals import (
     ModelBusyError,
     QuotaExhaustedError,
 )
+from checklist_bot.application.services import deal_service
 from checklist_bot.application.services.checklist_service import ChecklistService
 from checklist_bot.application.services.deal_service import (
     MAX_MATCHES_PER_ITEM,
     DealService,
     MatchBudget,
+    find_candidates,
 )
 from checklist_bot.domain.entities import Leaflet, ListItem, ListMember, Offer, User
 from checklist_bot.domain.enums import ListType, Store
@@ -357,6 +360,7 @@ async def test_the_daily_job_matches_every_list_that_is_due(h: Harness) -> None:
     also_due = await h.new_list(anna, "Masło")
     off = await h.new_list(anna, "Chleb")
     await h.offer("Mleko 1 l")
+    await h.offer("Masło 200 g")
     for list_id in (due, also_due):
         await h.service.set_store(actor=anna, list_id=list_id, store=Store.LIDL, watch=True)
 
@@ -384,7 +388,8 @@ async def test_the_daily_job_reports_a_failed_list_and_stops_at_the_quota(h: Har
     assert "Gemini answered HTTP 500" in failed.failures[0]
     assert stopped.quota_exhausted
     assert stopped.failures == []
-    assert len(h.matcher.calls) == 3
+    # Each list fails at its first request, for search words; the quota stops at the first.
+    assert len(h.matcher.word_calls) == 3
 
 
 async def test_a_list_gemini_is_too_busy_for_stays_due_without_failing(h: Harness) -> None:
@@ -632,3 +637,117 @@ async def test_choosing_another_store_keeps_the_news_not_told_yet(h: Harness) ->
 
     [notice] = await h.service.new_deal_notices()
     assert [o.product for _, offers in notice.deals for o in offers] == ["Mleko Lidl"]
+
+
+async def watching_lidl(h: Harness, owner: User, *titles: str) -> UUID:
+    list_id = await h.new_list(owner, *titles)
+    await h.service.set_store(actor=owner, list_id=list_id, store=Store.LIDL, watch=True)
+    return list_id
+
+
+async def test_search_words_are_asked_once_per_item_and_never_shared(h: Harness) -> None:
+    anna, boris = h.user(1, "Anna"), h.user(2, "Boris")
+    await h.offer("Mleko 1 l")
+    list_id = await watching_lidl(h, anna, "Mleko", "mleko!")
+    await h.service.deals(actor=anna, list_id=list_id)
+
+    h.tick()
+    await h.lists.add_items(actor=anna, list_id=list_id, titles=["Chleb"])
+    await h.service.deals(actor=anna, list_id=list_id)
+    other = await watching_lidl(h, boris, "Mleko")
+    await h.service.deals(actor=boris, list_id=other)
+
+    # "mleko!" is asked with "Mleko"; then only the new item; Boris's list asks for itself.
+    assert h.matcher.word_calls == [["Mleko"], ["Chleb"], ["Mleko"]]
+    words = {i.title: h.deals.words[i.id] for i in await h.items.for_list(list_id)}
+    assert words == {"Mleko": ["mleko"], "mleko!": ["mleko"], "Chleb": ["chleb"]}
+
+
+async def test_items_named_without_letters_are_asked_about_one_by_one(h: Harness) -> None:
+    anna = h.user(1, "Anna")
+    await h.offer("Mleko 1 l")
+    list_id = await watching_lidl(h, anna, "🥛", "🍞")
+
+    await h.service.deals(actor=anna, list_id=list_id)
+
+    assert h.matcher.word_calls == [["🥛", "🍞"]]
+
+
+async def test_an_item_the_model_names_no_words_for_is_not_asked_again(h: Harness) -> None:
+    anna = h.user(1, "Anna")
+    await h.offer("Mleko 1 l")
+    list_id = await watching_lidl(h, anna, "Mleko", "asdf")
+
+    async def answer_milk_only(titles: Sequence[str]) -> dict[str, list[str]]:
+        h.matcher.word_calls.append(list(titles))
+        return {"Mleko": ["mleko"]}
+
+    h.matcher.search_words = answer_milk_only  # type: ignore[method-assign]
+    await h.service.deals(actor=anna, list_id=list_id)
+
+    asdf = await h.item(list_id, "asdf")
+    assert h.deals.words[asdf.id] == []
+    assert not await h.service.needs_matching(actor=anna, list_id=list_id)
+
+
+async def test_items_whose_words_find_no_offer_are_not_sent(h: Harness) -> None:
+    anna = h.user(1, "Anna")
+    await h.offer("Mleko 1 l")
+    await h.offer("Masło 200 g")
+    mixed = await watching_lidl(h, anna, "Mleko", "Chleb")
+    only_bread = await watching_lidl(h, anna, "Chleb")
+
+    await h.service.deals(actor=anna, list_id=mixed)
+    view = await h.service.deals(actor=anna, list_id=only_bread)
+
+    # Chleb found nothing: it is not sent, and a list of only Chleb asks for no match.
+    assert h.matcher.calls == [(["Mleko"], ["Mleko 1 l"])]
+    assert view.offers == {}
+    assert not view.check_failed
+    assert not await h.service.needs_matching(actor=anna, list_id=only_bread)
+
+
+async def test_search_words_are_kept_when_the_match_fails(h: Harness) -> None:
+    anna = h.user(1, "Anna")
+    await h.offer("Mleko 1 l")
+    list_id = await watching_lidl(h, anna, "Mleko")
+
+    async def fail() -> None:
+        raise ExtractionError("Gemini answered HTTP 500")
+
+    h.matcher.meanwhile = fail
+    failed = await h.service.deals(actor=anna, list_id=list_id)
+    h.matcher.meanwhile = None
+    await h.service.deals(actor=anna, list_id=list_id)
+
+    assert failed.check_failed
+    assert h.matcher.word_calls == [["Mleko"]]
+    assert len(h.matcher.calls) == 2
+
+
+async def test_candidates_are_the_most_specific_and_cheapest_running_and_later_finds(
+    h: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(deal_service, "MAX_RUNNING_CANDIDATES", 3)
+    monkeypatch.setattr(deal_service, "MAX_LATER_CANDIDATES", 1)
+    anna = h.user(1, "Anna")
+    list_id = await h.new_list(anna, "ser żółty")
+    [item] = await h.items.for_list(list_id)
+    monday, wednesday = date(2026, 12, 21), date(2026, 12, 23)
+    offers = [
+        await h.offer("Serek wiejski", 199),
+        await h.offer("Serek homogenizowany", 149),
+        await h.offer("Ser żółty Gouda", 899),
+        await h.offer("Ser żółty Edamski", None),  # "1+1 gratis": counts as cheap
+        await h.offer("Ser żółty Królewski", 999, valid_from=monday, valid_until=wednesday),
+        await h.offer("Serek grani", 99, valid_from=monday, valid_until=wednesday),
+    ]
+
+    [(_, sent)] = find_candidates([item], {item.id: ["ser", "ser zolty"]}, offers, TODAY)
+
+    assert [o.product for o in sent] == [
+        "Ser żółty Edamski",
+        "Ser żółty Gouda",
+        "Serek homogenizowany",  # only "ser" found it, so after every "ser zolty" find
+        "Ser żółty Królewski",  # next week's: never crowded out by today's
+    ]
