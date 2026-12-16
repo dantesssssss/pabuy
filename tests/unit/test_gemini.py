@@ -10,7 +10,7 @@ import base64
 import json
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 from uuid import uuid4
 
@@ -43,6 +43,7 @@ from checklist_bot.infrastructure.deals.gemini import (
 )
 
 API_KEY = "test-gemini-key"
+SECOND_KEY = "second-gemini-key"
 
 
 def answer(payload: object, finish_reason: str = "STOP") -> dict[str, Any]:
@@ -75,6 +76,7 @@ def quota_error(quota_id: str, retry_delay: str | None = None) -> dict[str, Any]
 
 
 HIGH_DEMAND = {"error": {"code": 503, "status": "UNAVAILABLE", "message": "high demand"}}
+DAILY_QUOTA = quota_error("GenerateRequestsPerDayPerProjectPerModel-FreeTier", "41s")
 NO_OFFERS = answer({"offers": []})
 
 
@@ -111,7 +113,7 @@ async def client(api: FakeApi) -> AsyncIterator[GeminiClient]:
     async with TestServer(app) as server, aiohttp.ClientSession() as session:
         yield GeminiClient(
             session,
-            api_key=API_KEY,
+            api_keys=[API_KEY],
             model="gemini-3.5-flash-lite",
             min_interval=0,
             api_root=str(server.make_url("/v1beta/models")),
@@ -170,6 +172,110 @@ async def test_a_used_up_daily_quota_is_not_retried(client: GeminiClient, api: F
         await client.generate([{"text": "hi"}], OFFERS_SCHEMA)
 
     assert len(api.requests) == 1
+
+
+@dataclass
+class Clock:
+    now: datetime = datetime(2026, 12, 16, 15, 0, tzinfo=UTC)
+
+    def __call__(self) -> datetime:
+        return self.now
+
+
+@pytest.fixture
+def clock() -> Clock:
+    return Clock()
+
+
+@pytest.fixture
+async def two_keys(api: FakeApi, clock: Clock) -> AsyncIterator[GeminiClient]:
+    app = web.Application()
+    app.router.add_post("/{tail:.*}", api.handle)
+    async with TestServer(app) as server, aiohttp.ClientSession() as session:
+        yield GeminiClient(
+            session,
+            api_keys=[API_KEY, SECOND_KEY],
+            model="m",
+            min_interval=0,
+            max_attempts=2,
+            api_root=str(server.make_url("/models")),
+            sleep=api.sleep,
+            now=clock,
+        )
+
+
+def keys_used(api: FakeApi) -> list[str | None]:
+    return [key for _, key, _ in api.requests]
+
+
+async def test_a_used_up_daily_quota_moves_to_the_next_key_at_once(
+    two_keys: GeminiClient, api: FakeApi, caplog: pytest.LogCaptureFixture
+) -> None:
+    api.replies = [(429, DAILY_QUOTA), (200, NO_OFFERS), (200, NO_OFFERS)]
+
+    with caplog.at_level("INFO"):
+        await two_keys.generate([{"text": "hi"}], OFFERS_SCHEMA)
+        await two_keys.generate([{"text": "hi"}], OFFERS_SCHEMA)
+
+    assert keys_used(api) == [API_KEY, SECOND_KEY, SECOND_KEY]  # the first is not retried
+    assert api.waits == []
+    assert "key 1 of 2 used up its daily quota" in caplog.text
+    assert API_KEY not in caplog.text
+
+
+async def test_a_used_up_key_is_tried_again_after_a_rest(
+    two_keys: GeminiClient, api: FakeApi, clock: Clock
+) -> None:
+    """Not only at Google's midnight: billing turned on or a quota raised counts at once."""
+    api.replies = [(429, DAILY_QUOTA), (200, NO_OFFERS), (200, NO_OFFERS)]
+    api.replies += [(429, DAILY_QUOTA), (200, NO_OFFERS), (200, NO_OFFERS)]
+    await two_keys.generate([{"text": "hi"}], OFFERS_SCHEMA)
+
+    clock.now += gemini.KEY_REST - timedelta(seconds=1)
+    await two_keys.generate([{"text": "hi"}], OFFERS_SCHEMA)
+    clock.now += timedelta(seconds=1)
+    await two_keys.generate([{"text": "hi"}], OFFERS_SCHEMA)  # still used up: rests again
+    clock.now += gemini.KEY_REST
+    await two_keys.generate([{"text": "hi"}], OFFERS_SCHEMA)
+
+    assert keys_used(api) == [API_KEY, SECOND_KEY, SECOND_KEY, API_KEY, SECOND_KEY, API_KEY]
+
+
+async def test_with_every_key_used_up_it_says_until_when_and_asks_no_more(
+    two_keys: GeminiClient, api: FakeApi
+) -> None:
+    api.replies = [(429, DAILY_QUOTA), (429, DAILY_QUOTA)]
+
+    for _ in range(2):
+        with pytest.raises(
+            QuotaExhaustedError, match="used up on all 2 keys; trying again at 2026-12-16 15:30"
+        ):
+            await two_keys.generate([{"text": "hi"}], OFFERS_SCHEMA)
+
+    assert keys_used(api) == [API_KEY, SECOND_KEY]
+
+
+async def test_moving_to_the_next_key_uses_up_no_attempt(
+    two_keys: GeminiClient, api: FakeApi
+) -> None:
+    api.replies = [(429, DAILY_QUOTA), (503, HIGH_DEMAND), (200, NO_OFFERS)]
+
+    assert await two_keys.generate([{"text": "hi"}], OFFERS_SCHEMA) == {"offers": []}
+
+    assert keys_used(api) == [API_KEY, SECOND_KEY, SECOND_KEY]  # two attempts with the second
+
+
+async def test_a_per_minute_limit_waits_with_the_same_key(
+    two_keys: GeminiClient, api: FakeApi
+) -> None:
+    api.replies = [
+        (429, quota_error("GenerateRequestsPerMinutePerProjectPerModel-FreeTier", "7s")),
+        (200, NO_OFFERS),
+    ]
+
+    await two_keys.generate([{"text": "hi"}], OFFERS_SCHEMA)
+
+    assert (keys_used(api), api.waits) == ([API_KEY, API_KEY], [7.0])
 
 
 async def test_overloaded_through_every_attempt_it_says_gemini_is_busy(
@@ -244,7 +350,7 @@ async def test_a_redirect_is_not_followed(api: FakeApi) -> None:
     async with TestServer(app) as server, aiohttp.ClientSession() as session:
         client = GeminiClient(
             session,
-            api_key=API_KEY,
+            api_keys=[API_KEY],
             model="m",
             min_interval=0,
             api_root=str(server.make_url("/models")),
@@ -270,7 +376,7 @@ async def test_the_bot_gives_up_sooner(api: FakeApi) -> None:
     async with TestServer(app) as server, aiohttp.ClientSession() as session:
         impatient = GeminiClient(
             session,
-            api_key=API_KEY,
+            api_keys=[API_KEY],
             model="m",
             min_interval=0,
             max_attempts=2,
@@ -292,7 +398,7 @@ async def test_the_bot_gives_up_rather_than_wait_long_to_try_again(api: FakeApi)
     async with TestServer(app) as server, aiohttp.ClientSession() as session:
         impatient = GeminiClient(
             session,
-            api_key=API_KEY,
+            api_keys=[API_KEY],
             model="m",
             min_interval=0,
             max_attempts=2,
@@ -327,7 +433,7 @@ async def test_requests_made_at_once_are_spaced_too(api: FakeApi) -> None:
     async with TestServer(app) as server, aiohttp.ClientSession() as session:
         spaced = GeminiClient(
             session,
-            api_key=API_KEY,
+            api_keys=[API_KEY],
             model="m",
             min_interval=4.0,
             api_root=str(server.make_url("/models")),
@@ -349,7 +455,7 @@ async def test_requests_are_spaced_by_the_minimum_interval(api: FakeApi) -> None
     async with TestServer(app) as server, aiohttp.ClientSession() as session:
         spaced = GeminiClient(
             session,
-            api_key=API_KEY,
+            api_keys=[API_KEY],
             model="m",
             min_interval=4.0,
             api_root=str(server.make_url("/models")),

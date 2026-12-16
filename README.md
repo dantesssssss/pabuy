@@ -55,7 +55,7 @@ Then edit `.env`:
 | `DATABASE_URL` | no       | `sqlite+aiosqlite:///./checklist_bot.db` | SQLAlchemy async URL                       |
 | `LOG_LEVEL`    | no       | `INFO`                                   | `DEBUG`, `INFO`, `WARNING`, `ERROR`, `CRITICAL` |
 | `ENVIRONMENT`  | no       | `development`                            | `development` or `production`              |
-| `GEMINI_API_KEY` | no     | empty                                    | Gemini API key for deal search, from [AI Studio](https://aistudio.google.com/apikey); the free tier is enough. Empty: deal search is off. A Gemini app subscription (also the student plan) does not include API keys. Keep it secret. |
+| `GEMINI_API_KEY` | no     | empty                                    | Gemini API key for deal search, from [AI Studio](https://aistudio.google.com/apikey); the free tier is enough. Empty: deal search is off. Several keys, separated by commas, are used in that order, each until its daily quota is used up; only keys of different Google projects add quota, as one project's keys share it. A Gemini app subscription (also the student plan) does not include API keys. Keep it secret. |
 | `GEMINI_MODEL` | no       | `gemini-3.5-flash-lite`                  | Model that reads leaflet pages and matches list items with offers |
 | `GEMINI_MIN_INTERVAL_SECONDS` | no | `4`                           | Spacing between Gemini requests, for the free tier's per-minute limit |
 

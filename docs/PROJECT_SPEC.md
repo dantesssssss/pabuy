@@ -191,7 +191,8 @@ A bot cannot start a private conversation. It can only message users who have pr
   GitHub once CI passes, and tells the admin on Telegram when it, a backup, a deploy or the
   daily leaflet import fails (DEPLOYMENT.md).
 - **Cost:** deal search fits Gemini's free tier. Its daily request quota is a limit, not a
-  failure: what is left waits for the next morning.
+  failure: what is left waits for the next morning. Keys of several Google projects add up
+  their quotas: each is used until its own runs out.
 
 ## 6. Future functionality
 

@@ -2,10 +2,11 @@
 matching shopping list items with offers.
 
 The free tier answers "503 high demand" now and then and limits requests per minute and
-per day. Requests are therefore spaced (``min_interval``), retried with backoff, and a
-used-up daily quota raises ``QuotaExhaustedError`` so the import stops until tomorrow.
+per day. Requests are therefore spaced (``min_interval``) and retried with backoff. A key
+whose daily quota is used up rests for a while and the next key is used; with none left,
+``QuotaExhaustedError`` stops the import until tomorrow.
 
-The API key travels only in the ``x-goog-api-key`` header; no message or log contains it.
+API keys travel only in the ``x-goog-api-key`` header; no message or log contains one.
 """
 
 import asyncio
@@ -15,7 +16,7 @@ import logging
 import re
 import time
 from collections.abc import Awaitable, Callable, Sequence
-from datetime import date
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from typing import Any, TypeGuard
 from uuid import UUID
@@ -41,6 +42,11 @@ API_ROOT = "https://generativelanguage.googleapis.com/v1beta/models"
 MAX_ATTEMPTS = 8
 RETRYABLE_STATUSES = frozenset({429, 500, 502, 503, 504})
 MAX_RETRY_DELAY_SECONDS = 120.0
+# How long a key whose daily quota is used up rests before it is tried again. Not until
+# Google starts the next day's quota (midnight Pacific time): a 429 sent just before then
+# would bench the new quota for a day, and billing turned on or a quota raised counts at
+# once. A refused request costs no quota.
+KEY_REST = timedelta(minutes=30)
 
 OFFERS_PROMPT = """You read pages of a Polish {store} leaflet (gazetka), valid {start} to {end}.
 Extract every promoted grocery product: food, drinks, alcohol, household cleaning products,
@@ -187,23 +193,35 @@ class GeminiClient:
         self,
         session: aiohttp.ClientSession,
         *,
-        api_key: str,
+        api_keys: Sequence[str],
         model: str,
         min_interval: float,
         max_attempts: int = MAX_ATTEMPTS,
         max_retry_delay: float = MAX_RETRY_DELAY_SECONDS,
         api_root: str = API_ROOT,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+        now: Callable[[], datetime] = lambda: datetime.now(UTC),
     ) -> None:
-        """``max_attempts`` and ``max_retry_delay``: smaller where someone waits for the
-        answer (the bot), which gives up rather than wait longer than that to try again."""
+        """``api_keys``: used in this order, each until its daily quota is used up, so a paid
+        key goes last. Keys of one Google project share its quota: only keys of different
+        projects add to it.
+
+        ``max_attempts`` and ``max_retry_delay``: smaller where someone waits for the
+        answer (the bot), which gives up rather than wait longer than that to try again.
+        Moving to the next key is no attempt: it is tried at once."""
+        if not api_keys:
+            msg = "GeminiClient needs an API key"
+            raise ValueError(msg)
         self._session = session
-        self._api_key = api_key
+        self._keys = list(api_keys)
+        # When the quota of each used-up key comes back, by its index in ``_keys``.
+        self._resting: dict[int, datetime] = {}
         self._url = f"{api_root}/{model}:generateContent"
         self._min_interval = min_interval
         self._max_attempts = max_attempts
         self._max_retry_delay = max_retry_delay
         self._sleep = sleep
+        self._now = now
         self._last_request = -min_interval
         # Requests from several users go one at a time, spaced. Held only for the spacing
         # and the request: nobody waits behind someone else's wait to try again.
@@ -222,10 +240,13 @@ class GeminiClient:
                 "thinkingConfig": {"thinkingLevel": "low"},
             },
         }
-        for attempt in range(1, self._max_attempts + 1):
+        attempt = 0
+        while True:
+            key = self._usable_key()
             try:
-                status, data = await self._spaced_post(body)
+                status, data = await self._spaced_post(body, self._keys[key])
             except (aiohttp.ClientError, TimeoutError) as error:
+                attempt += 1
                 delay = backoff(attempt)
                 if attempt == self._max_attempts or delay > self._max_retry_delay:
                     msg = f"Gemini unreachable: {type(error).__name__}"
@@ -238,31 +259,59 @@ class GeminiClient:
             if status == 200:
                 return answer_json(data)
             if status == 429 and is_daily_quota(data):
-                raise QuotaExhaustedError(describe_error(status, data, secret=self._api_key))
+                self._rest(key)
+                continue  # with the next key, if one is left
+            attempt += 1
+            error_text = describe_error(status, data, secret=self._keys[key])
             delay = retry_delay(data) or backoff(attempt)
             if status not in RETRYABLE_STATUSES:
-                raise ExtractionError(describe_error(status, data, secret=self._api_key))
+                raise ExtractionError(error_text)
             if attempt == self._max_attempts or delay > self._max_retry_delay:
                 # Google's own passing trouble ("high demand"), not ours.
-                raise ModelBusyError(describe_error(status, data, secret=self._api_key))
+                raise ModelBusyError(error_text)
             logger.info("Gemini answered HTTP %d; trying again in %.0f s", status, delay)
             await self._sleep(delay)
-        raise AssertionError("unreachable")  # pragma: no cover
 
-    async def _spaced_post(self, body: dict[str, Any]) -> tuple[int, Any]:
+    def _usable_key(self) -> int:
+        """The first key whose daily quota is not used up, or has come back since."""
+        now = self._now()
+        for key in range(len(self._keys)):
+            if key not in self._resting:
+                return key
+            if self._resting[key] <= now:
+                del self._resting[key]
+                return key
+        back = min(self._resting.values())
+        on = f" on all {len(self._keys)} keys" if len(self._keys) > 1 else ""
+        msg = f"Gemini's daily quota is used up{on}; trying again at {back:%Y-%m-%d %H:%M} UTC"
+        raise QuotaExhaustedError(msg)
+
+    def _rest(self, key: int) -> None:
+        back = self._now() + KEY_REST
+        self._resting[key] = back
+        if len(self._keys) > 1:
+            # By number, never the key itself.
+            logger.info(
+                "Gemini key %d of %d used up its daily quota; trying it again at %s UTC",
+                key + 1,
+                len(self._keys),
+                f"{back:%H:%M}",
+            )
+
+    async def _spaced_post(self, body: dict[str, Any], key: str) -> tuple[int, Any]:
         async with self._turn:
             wait = self._last_request + self._min_interval - time.monotonic()
             if wait > 0:
                 await self._sleep(wait)
-            return await self._post(body)
+            return await self._post(body, key)
 
-    async def _post(self, body: dict[str, Any]) -> tuple[int, Any]:
+    async def _post(self, body: dict[str, Any], key: str) -> tuple[int, Any]:
         try:
             # No redirects: one would take the key header along to wherever it points.
             async with self._session.post(
                 self._url,
                 json=body,
-                headers={"x-goog-api-key": self._api_key},
+                headers={"x-goog-api-key": key},
                 allow_redirects=False,
             ) as response:
                 body_bytes = await response.read()

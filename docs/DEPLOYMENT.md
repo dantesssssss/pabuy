@@ -45,7 +45,8 @@ bot's token (`api.telegram.org`), and exits. It needs `GEMINI_API_KEY`; without 
 it logs "Deal search is off" and does nothing. A missed run (the VM was off) runs at the
 next boot. If a store, a leaflet or a list cannot be done, the job still does the rest,
 then fails, which sends an alert (§7). Two Gemini troubles are not failures, as they pass on
-their own: running out of the free tier's daily quota, and Gemini answering that it is
+their own: running out of the free tier's daily quota (on every key, when `GEMINI_API_KEY`
+lists several: the next is used when one runs out), and Gemini answering that it is
 overloaded ("high demand") through every retry. What they leave undone waits for the next
 morning, and the log says so. The time follows the quota: Google starts each day's quota at
 midnight Pacific time, 09:00 in Poland, so a run at 09:30 has a whole day's. The bot uses the same key to match a
@@ -107,7 +108,9 @@ Run these on the VM (`ssh azureuser@<vm-public-ip>`), as your admin user.
    The template already points `DATABASE_URL` into `/var/lib/checklist-bot`, the only place
    the service may write, and sets `ENVIRONMENT=production`. Set `ALERT_CHAT_ID` once the
    bot runs (§7). For deal search, set `GEMINI_API_KEY` to a key from
-   <https://aistudio.google.com/apikey> (the free tier is enough), or leave it empty.
+   <https://aistudio.google.com/apikey> (the free tier is enough), or leave it empty. More
+   quota: several keys of different Google projects, separated by commas, free ones first,
+   as they are used in order.
 
 5. **Moving data from your computer** (only if you have real lists there). Stop the bot on
    your computer first, then copy its database through your home directory on the VM,
