@@ -1,10 +1,12 @@
-"""Deal search: store leaflets and the grocery offers read from them.
+"""Deal search: store leaflets, the grocery offers read from them, and finding offers by
+search words.
 
 Leaflets come from an outside source and their offers are read by an AI model, so nothing
 here is user input but none of it is trusted either: texts are normalised and cut to the
 column sizes, and dates that make no sense fall back to the leaflet's own.
 """
 
+import unicodedata
 from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
@@ -174,6 +176,58 @@ def cheapest_first(offers: Iterable[Offer]) -> list[Offer]:
     return sorted(
         offers,
         key=lambda offer: (offer.price_grosze is None, offer.price_grosze or 0, offer.product),
+    )
+
+
+def fold(text: str) -> str:
+    """Text as search compares it: lower case, without diacritics, letters and digits only.
+
+    "ŁACIATE Masło 3,2%" becomes "laciate maslo 3 2", so a search word matches however a
+    leaflet spells, accents or capitalises a product.
+    """
+    # Symbols become spaces before decomposing, which would spell "™" as "TM" and stick it to
+    # the word before. Casefolded after, so that what decomposing makes is lowered too, and
+    # "Ł" is "ł", which has no decomposition to strip.
+    spaced = "".join(ch if ch.isalnum() else " " for ch in text)
+    decomposed = unicodedata.normalize("NFKD", spaced).casefold().replace("ł", "l")
+    kept = (ch if ch.isalnum() else " " for ch in decomposed if not unicodedata.combining(ch))
+    return " ".join("".join(kept).split())
+
+
+class OfferSearch:
+    """Finds offers by search words, without the AI model: each part of a search word starts
+    a word of an offer's product name, in a row. So "ser" finds "Serek wiejski" but not
+    "Deser", "kurczak" finds "Filet z kurczaka", and "pomidor krojon" finds "Pomidory
+    krojone" but not "Pomidory w kawałkach, krojone". Each product name is folded once."""
+
+    def __init__(self, offers: Iterable[Offer]) -> None:
+        self._offers: list[tuple[str, list[str], Offer]] = []
+        for offer in offers:
+            folded = fold(offer.product)
+            self._offers.append((f" {folded}", folded.split(), offer))
+
+    def find(self, words: Iterable[str]) -> list[tuple[Offer, int]]:
+        """The offers found, each with the length of the longest word that found it: the
+        longer, the more specific ("ser zolty" finds fewer offers than "ser")."""
+        needles = {tuple(folded.split()) for folded in map(fold, words) if folded}
+        found: list[tuple[Offer, int]] = []
+        for text, product_words, offer in self._offers:
+            # The substring check is quick and rules out most offers before the word check.
+            lengths = [
+                len(" ".join(parts))
+                for parts in needles
+                if f" {parts[0]}" in text and _start_words(product_words, parts)
+            ]
+            if lengths:
+                found.append((offer, max(lengths)))
+        return found
+
+
+def _start_words(words: list[str], parts: tuple[str, ...]) -> bool:
+    """Whether ``parts`` start as many of ``words`` in a row."""
+    return any(
+        all(words[start + n].startswith(part) for n, part in enumerate(parts))
+        for start in range(len(words) - len(parts) + 1)
     )
 
 

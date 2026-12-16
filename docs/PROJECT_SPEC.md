@@ -126,7 +126,8 @@ decorations are left out, even when they are in the same leaflet.
   conditions and last day. Item names in any language match Polish offers. **Implemented.**
   Gemini matches a list's open items with its stores' current offers: every morning after
   the import for the lists that changed, and when someone opens the Deals screen of a list
-  that changed since. When Gemini cannot be asked, the screen says so and shows the deals
+  that changed since. It names search words for each new item once, the bot finds the
+  offers they match, and Gemini picks the right ones among those. When Gemini cannot be asked, the screen says so and shows the deals
   found before. Each user may have lists matched from the bot 20 times a day, to spare the
   server's free Gemini quota; the morning run is not limited.
 - **FR-23** When new leaflets bring offers for a list's open items, its members get one
@@ -180,7 +181,8 @@ A bot cannot start a private conversation. It can only message users who have pr
 - **Privacy:** the bot stores only the data it needs: Telegram ID, first name and
   username, plus list content. Deal search sends leaflet pages to Google Gemini, and the
   open item names of lists that watch stores, to match them with offers; the stores screen
-  says so before anyone picks a store. No user names or IDs go with them. On Gemini's free
+  says so before anyone picks a store. No user names or IDs go with them. The search words
+  Gemini names for an item are kept with it and deleted with it. On Gemini's free
   tier, Google may use what it receives to improve its products.
 - **Security:** invitation tokens are unguessable, expiring and single-use. Every action
   checks membership; callback data is never trusted on its own.

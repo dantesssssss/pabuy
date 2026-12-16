@@ -31,6 +31,7 @@ from checklist_bot.application.interfaces.deals import (
     QuotaExhaustedError,
 )
 from checklist_bot.domain.entities import ListItem, Offer
+from checklist_bot.domain.entities.deals import fold
 
 logger = logging.getLogger(__name__)
 
@@ -99,24 +100,66 @@ OFFERS_SCHEMA: dict[str, Any] = {
     "required": ["offers"],
 }
 
-# Offers in one matching request: about 20 tokens each, so a request stays near 25,000 tokens.
+# Candidate offers in one matching request: about 20 tokens each, so a request stays near
+# 25,000 tokens. Items are split between requests, never an item's candidates.
 MAX_OFFERS_PER_MATCH = 1200
+
+# Search words kept per item name: enough for other names a product is sold under. A word
+# needs letters: fewer find too much ("ml"), and sizes alone find every product of that size
+# ("1 l", "500"). Longer ones are not words.
+MAX_SEARCH_WORDS = 5
+MIN_SEARCH_WORD_LETTERS = 3
+MAX_SEARCH_WORD_LENGTH = 40
+
+WORDS_PROMPT = """You help search the offers of Polish store leaflets for a shopping list.
+
+The items are what a shopper wants to buy, written in any language (often Polish, \
+Ukrainian, Russian or English), short or misspelt.
+
+For each item, give up to 5 Polish search words: words, or the beginnings of words, that \
+the name of such a product in a Polish leaflet contains. Cut off every ending that Polish \
+changes, so all forms match: "kurczak" finds "Filet z kurczaka", "jaj" finds "Jaja" and \
+"Jajka", "kaw" finds "Kawa" and "Wszystkie kawy". Add the other names the product is sold \
+under: "chicken" gives "kurczak" and "filet z piersi", "toilet paper" gives "papier \
+toalet". For a general item, add the kinds leaflets name without the general word: "ser \
+żółty" gives "ser zolt", "gouda" and "edam". Keep a brand only if the item names one. Every \
+word has at least 3 letters and finds that product, not others: not "mle" for milk. Give a \
+row for every item, with no words if none fit.
+
+Items:
+{items}"""
+
+WORDS_SCHEMA = {
+    "type": "OBJECT",
+    "properties": {
+        "items": {
+            "type": "ARRAY",
+            "items": {
+                "type": "OBJECT",
+                "properties": {
+                    "item": {"type": "INTEGER"},
+                    "words": {"type": "ARRAY", "items": {"type": "STRING"}},
+                },
+                "required": ["item", "words"],
+            },
+        }
+    },
+    "required": ["items"],
+}
 
 MATCH_PROMPT = """You match a shopping list with offers from Polish store leaflets.
 
 The items are what a shopper wants to buy, written in any language (often Polish, \
-Ukrainian, Russian or English), short or misspelt. The offers are in Polish.
+Ukrainian, Russian or English), short or misspelt. Under each item are offers that a \
+search for it found; they are in Polish.
 
-For each item, list the offers that are that product, which the shopper could buy for that \
-item: "молоко" or "milk" matches "Mleko UHT 3,2% 1 l", but not "Czekolada mleczna" or \
-"Kawa z mlekiem". A brand, flavour or size in the item narrows it down; without one, every \
-kind of that product matches. Leave out items that no offer is. Use only the numbers given.
+For each item, list the offers under it that are that product, which the shopper could buy \
+for that item: "молоко" or "milk" matches "Mleko UHT 3,2% 1 l", but not "Czekolada \
+mleczna" or "Kawa z mlekiem". A brand, flavour or size in the item narrows it down; without \
+one, every kind of that product matches. Leave out items that no offer is. Use only the \
+numbers under the item.
 
-Items:
-{items}
-
-Offers (number: product | price or promotion):
-{offers}"""
+{sections}"""
 
 MATCH_SCHEMA = {
     "type": "OBJECT",
@@ -260,57 +303,120 @@ class GeminiOfferExtractor:
 
 
 class GeminiItemMatcher:
-    """``ItemMatcher``: the items and the offers in one prompt, a request per chunk of offers."""
+    """``ItemMatcher``: one request for the search words of a batch of item names, and one
+    per batch of items with their candidate offers."""
 
     def __init__(self, client: GeminiClient) -> None:
         self._client = client
 
+    async def search_words(self, titles: Sequence[str]) -> dict[str, list[str]]:
+        if not titles:
+            return {}
+        listed = "\n".join(f"{n}: {title}" for n, title in enumerate(titles))
+        data = await self._client.generate(
+            [{"text": WORDS_PROMPT.format(items=listed)}], WORDS_SCHEMA
+        )
+        return search_words_answer(data, titles)
+
     async def match(
-        self, items: Sequence[ListItem], offers: Sequence[Offer]
+        self, candidates: Sequence[tuple[ListItem, Sequence[Offer]]]
     ) -> dict[UUID, list[UUID]]:
-        listed = "\n".join(f"{n}: {item.title}" for n, item in enumerate(items))
         found: dict[UUID, list[UUID]] = {}
-        for start in range(0, len(offers), MAX_OFFERS_PER_MATCH):
-            chunk = offers[start : start + MAX_OFFERS_PER_MATCH]
-            prompt = MATCH_PROMPT.format(items=listed, offers=_offer_lines(chunk))
+        for part in _parts(candidates):
+            prompt = MATCH_PROMPT.format(sections=_sections(part))
             data = await self._client.generate([{"text": prompt}], MATCH_SCHEMA)
-            for item_id, offer_ids in item_matches(data, items, chunk).items():
+            for item_id, offer_ids in item_matches(data, part).items():
                 found.setdefault(item_id, []).extend(offer_ids)
         return found
 
 
+def search_words_answer(data: Any, titles: Sequence[str]) -> dict[str, list[str]]:
+    """The model's search words by title: folded, without those of under three letters or
+    overlong ones, at most ``MAX_SEARCH_WORDS``. Every title gets an entry: one the answer
+    has no row for gets none, like one whose words were all dropped. Asking again would ask
+    every time, for a title the model finds no words for."""
+    rows = data.get("items") if isinstance(data, dict) else None
+    if not isinstance(rows, list):
+        msg = "Gemini's answer has no items list"
+        raise ExtractionError(msg)
+    found: dict[str, list[str]] = {}
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        item, words = row.get("item"), row.get("words")
+        if not _index(item, len(titles)) or not isinstance(words, list):
+            continue
+        folded = (fold(word) for word in words if isinstance(word, str))
+        kept = dict.fromkeys(
+            w
+            for w in folded
+            if len(w) <= MAX_SEARCH_WORD_LENGTH
+            and sum(ch.isalpha() for ch in w) >= MIN_SEARCH_WORD_LETTERS
+        )
+        found[titles[item]] = list(kept)[:MAX_SEARCH_WORDS]
+    return {title: found.get(title, []) for title in titles}
+
+
 def item_matches(
-    data: Any, items: Sequence[ListItem], offers: Sequence[Offer]
+    data: Any, part: Sequence[tuple[ListItem, Sequence[Offer]]]
 ) -> dict[UUID, list[UUID]]:
-    """The model's numbered answer as IDs. Numbers outside the lists it was given are
-    dropped, so a confused answer can only match too little, never something not shown."""
+    """The model's numbered answer as IDs. Numbers it was not given under that very item are
+    dropped, so a confused answer can only match too little, never an offer that its search
+    did not find for the item."""
     rows = data.get("matches") if isinstance(data, dict) else None
     if not isinstance(rows, list):
         msg = "Gemini's answer has no matches list"
         raise ExtractionError(msg)
+    numbered = [(n, offer) for n, (_, offers) in enumerate(part) for offer in offers]
     found: dict[UUID, list[UUID]] = {}
     for row in rows:
         if not isinstance(row, dict):
             continue
         item, numbers = row.get("item"), row.get("offers")
-        if not _index(item, len(items)) or not isinstance(numbers, list):
+        if not _index(item, len(part)) or not isinstance(numbers, list):
             continue
-        offer_ids = [offers[n].id for n in numbers if _index(n, len(offers))]
+        offer_ids = [
+            numbered[n][1].id
+            for n in numbers
+            if _index(n, len(numbered)) and numbered[n][0] == item
+        ]
         if offer_ids:
-            ids = found.setdefault(items[item].id, [])
+            ids = found.setdefault(part[item][0].id, [])
             ids.extend(i for i in offer_ids if i not in ids)
     return found
+
+
+def _parts(
+    candidates: Sequence[tuple[ListItem, Sequence[Offer]]],
+) -> list[list[tuple[ListItem, Sequence[Offer]]]]:
+    """Items in requests of at most ``MAX_OFFERS_PER_MATCH`` candidates; an item with more
+    goes alone."""
+    parts: list[list[tuple[ListItem, Sequence[Offer]]]] = []
+    size = 0
+    for section in candidates:
+        if not parts or size + len(section[1]) > MAX_OFFERS_PER_MATCH:
+            parts.append([])
+            size = 0
+        parts[-1].append(section)
+        size += len(section[1])
+    return parts
 
 
 def _index(value: object, size: int) -> TypeGuard[int]:
     return isinstance(value, int) and not isinstance(value, bool) and 0 <= value < size
 
 
-def _offer_lines(offers: Sequence[Offer]) -> str:
+def _sections(part: Sequence[tuple[ListItem, Sequence[Offer]]]) -> str:
+    """Each item with its candidates, numbered through the whole request:
+    "Item 0: молоко", then "  0: Mleko UHT 1 l | 2.79 zł" and so on."""
     lines = []
-    for n, offer in enumerate(offers):
-        deal = f"{offer.price_grosze / 100:.2f} zł" if offer.price_grosze else offer.promo or ""
-        lines.append(f"{n}: {offer.product} | {deal}")
+    number = 0
+    for n, (item, offers) in enumerate(part):
+        lines.append(f"Item {n}: {item.title}")
+        for offer in offers:
+            deal = f"{offer.price_grosze / 100:.2f} zł" if offer.price_grosze else offer.promo or ""
+            lines.append(f"  {number}: {offer.product} | {deal}")
+            number += 1
     return "\n".join(lines)
 
 

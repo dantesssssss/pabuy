@@ -1,10 +1,13 @@
 """Deal search on shopping lists: choosing stores, and matching items with offers.
 
-Matching asks an AI model (``ItemMatcher``), which takes seconds. The items are read under
-the list's lock, and the lock is released before the model is asked; its answer is saved
-afterwards under the lock again, and only if the list still watches the same stores. The
-time the items were read is saved with it. Every item change takes the lock before its
-timestamp, so a change the read missed is stamped later and makes the list due again.
+Matching asks an AI model (``ItemMatcher``), which takes seconds, but never with every
+offer: the model names search words for each item once (saved with the item), our own
+``OfferSearch`` finds a few candidate offers with them, and the model then picks among
+those. The items are read under the list's lock, and the lock is released before the model
+is asked; its answer is saved afterwards under the lock again, and only if the list still
+watches the same stores. The time the items were read is saved with it. Every item change
+takes the lock before its timestamp, so a change the read missed is stamped later and makes
+the list due again.
 """
 
 import logging
@@ -29,8 +32,13 @@ from checklist_bot.application.interfaces.repositories import (
 from checklist_bot.application.interfaces.unit_of_work import UnitOfWork
 from checklist_bot.application.read_models import DealNotice, DealsView, ListChange
 from checklist_bot.application.services.access import other_members, require_membership
-from checklist_bot.domain.entities import Checklist, Offer, User
-from checklist_bot.domain.entities.deals import cheapest_first, store_date
+from checklist_bot.domain.entities import Checklist, ListItem, Offer, User
+from checklist_bot.domain.entities.deals import (
+    OfferSearch,
+    cheapest_first,
+    fold,
+    store_date,
+)
 from checklist_bot.domain.enums import ListType, Store
 from checklist_bot.domain.exceptions import DealsNotAvailableError
 
@@ -39,6 +47,12 @@ logger = logging.getLogger(__name__)
 # Offers kept per item, of those running today and of those starting later each: "milk"
 # can match dozens; the Deals screen shows three.
 MAX_MATCHES_PER_ITEM = 8
+# Candidate offers the model may pick from per item, of those running today and of those
+# starting later, so that next week's deal is never crowded out by today's. A search word
+# finding more is too broad ("ser" finds "Serek" too); the more specific words' finds and the
+# cheapest are kept.
+MAX_RUNNING_CANDIDATES = 60
+MAX_LATER_CANDIDATES = 30
 # Matches one user may ask for from the bot per day. Every one costs Gemini requests from
 # the server's free-tier quota, which the morning import needs too; the morning run matches
 # changed lists anyway.
@@ -244,9 +258,18 @@ class DealService:
             offers: list[Offer] = []
             if items and checklist.deal_stores:
                 offers = await self._deals.current_offers(checklist.deal_stores, today=today)
+            words: dict[UUID, list[str]] = {}
+            if offers:
+                words = await self._deals.search_words([item.id for item in items])
             # Released while the model thinks: nobody must wait for it.
             await self._uow.commit()
-            found = await self._matcher.match(items, offers) if items and offers else {}
+
+            found: dict[UUID, list[UUID]] = {}
+            if offers:
+                words |= await self._new_search_words(checklist.id, items, words)
+                candidates = find_candidates(items, words, offers, today)
+                if candidates:
+                    found = await self._matcher.match(candidates)
 
             await self._checklists.lock(checklist.id)
             current = await self._checklists.get(checklist.id)
@@ -257,6 +280,62 @@ class DealService:
         except Exception:
             await self._uow.rollback()
             raise
+
+    async def _new_search_words(
+        self, list_id: UUID, items: Sequence[ListItem], known: Mapping[UUID, list[str]]
+    ) -> dict[UUID, list[str]]:
+        """Ask the model for the search words of the items never asked about, and save them
+        at once: a failure further on must not waste the answer.
+
+        Kept per item, never shared between lists: the words come from a prompt with the
+        list's other item names in it, which only its members write. An item asks once,
+        even when it gets no words, so that the list is not left due; a new item with the
+        same name asks again, which also gets over a poor answer.
+        """
+        asked: dict[str, list[ListItem]] = {}  # "Mleko" and "mleko!" in one list ask once
+        for item in items:
+            if item.id not in known:
+                # A title of no letters or digits ("🥛") folds to nothing: it asks alone.
+                asked.setdefault(fold(item.title) or f"#{item.id}", []).append(item)
+        if not asked:
+            return {}
+        titles = {key: alike[0].title for key, alike in asked.items()}
+        answer = await self._matcher.search_words(list(titles.values()))
+        new = {
+            item.id: answer.get(titles[key], []) for key, alike in asked.items() for item in alike
+        }
+        if new:
+            # Under the list's lock, which deleting an item takes too: no item goes between
+            # checking that it exists and saving its words.
+            await self._checklists.lock(list_id)
+            await self._deals.save_search_words(new)
+            await self._uow.commit()
+        return new
+
+
+def find_candidates(
+    items: Sequence[ListItem],
+    words: Mapping[UUID, Sequence[str]],
+    offers: Sequence[Offer],
+    today: date,
+) -> list[tuple[ListItem, list[Offer]]]:
+    """The offers each item's search words find, for the model to pick from: up to
+    ``MAX_RUNNING_CANDIDATES`` running today and ``MAX_LATER_CANDIDATES`` starting later,
+    those found by more specific words first, then the cheapest. A promotion without a price
+    ("1+1 gratis") counts as cheap. Items whose words find nothing are left out."""
+    search = OfferSearch(offers)
+    found: list[tuple[ListItem, list[Offer]]] = []
+    for item in items:
+        named = search.find(words.get(item.id, ()))
+        if not named:
+            continue
+        ranked = sorted(
+            named, key=lambda pair: (-pair[1], pair[0].price_grosze or 0, pair[0].product)
+        )
+        running = [offer for offer, _ in ranked if offer.runs_on(today)]
+        later = [offer for offer, _ in ranked if not offer.runs_on(today)]
+        found.append((item, [*running[:MAX_RUNNING_CANDIDATES], *later[:MAX_LATER_CANDIDATES]]))
+    return found
 
 
 def best_matches(
