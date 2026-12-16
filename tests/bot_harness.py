@@ -63,6 +63,11 @@ class RecordingSession(BaseSession):
     button tap fails as if the tap were too old. Errors queued in ``errors`` by method type
     are raised by the next calls of that type, one each.
 
+    Before each call it probes the database's write lock (``_is_write_locked``). The probe
+    takes that lock itself for a moment, so two probes at once (a reply and a background
+    digest) would see each other: they take turns through ``probe_turn``, which recorders
+    for the same database share.
+
     ``messages`` holds the text of every message sent, by chat and ID, with edits applied:
     what each chat shows now.
 
@@ -77,8 +82,10 @@ class RecordingSession(BaseSession):
         database: str | None = None,
         ids: Iterator[int] | None = None,
         answers_fail: bool = False,
+        probe_turn: asyncio.Lock | None = None,
     ) -> None:
         super().__init__()
+        self.probe_turn = probe_turn or asyncio.Lock()
         self.fail = fail
         self.blocked = blocked
         self.answers_fail = answers_fail
@@ -96,8 +103,10 @@ class RecordingSession(BaseSession):
         timeout: int | None = None,  # noqa: ASYNC109
     ) -> TelegramType:
         self.requests.append(method)
-        if self._database is not None and await _is_write_locked(self._database):
-            self.calls_while_write_locked.append(type(method).__name__)
+        if self._database is not None:
+            async with self.probe_turn:
+                if await _is_write_locked(self._database):
+                    self.calls_while_write_locked.append(type(method).__name__)
         if queued := self.errors.get(type(method)):
             raise queued.pop(0)
         if self.fail:
@@ -199,12 +208,13 @@ class BotHarness:
         # One ID sequence for the user's messages and the bot's, as in a Telegram chat.
         self._ids = count(1)
         database = session_factory.kw["bind"].url.database
-        self.telegram = RecordingSession(
+        self.telegram: RecordingSession = RecordingSession(
             fail=telegram_fails,
             blocked=blocked_by,
             database=database,
             ids=self._ids,
             answers_fail=answers_fail,
+            probe_turn=None if alongside is None else alongside.telegram.probe_turn,
         )
         self.bot = Bot("123456:TEST", session=self.telegram)
         # Change digests go out in the background; their pauses pass at once (`FakeTime`) and
