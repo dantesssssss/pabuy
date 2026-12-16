@@ -5,6 +5,7 @@ here is user input but none of it is trusted either: texts are normalised and cu
 column sizes, and dates that make no sense fall back to the leaflet's own.
 """
 
+from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from typing import Self
@@ -45,18 +46,21 @@ class Leaflet:
     valid_from: date
     valid_until: date
     imported_at: datetime
+    # When offers were last added: lists matched before then are matched again.
+    updated_at: datetime
     # Pages read so far, from the first. An import that stops part-way (the AI model's daily
     # quota, a failure) goes on after them next time.
     pages_read: int = 0
     # Every page read, or the rest skipped (no groceries): the leaflet is not read again.
     finished: bool = False
 
-    def read_through(self, page: int) -> None:
-        """Record that the pages up to ``page`` have been read."""
+    def read_through(self, page: int, *, now: datetime) -> None:
+        """Record that the pages up to ``page`` have been read, and their offers added."""
         if page < self.pages_read:
             msg = f"Leaflet {self.source_id} was already read past page {page}."
             raise InvalidLeafletDataError(msg)
         self.pages_read = page
+        self.updated_at = now
 
     def finish(self) -> None:
         self.finished = True
@@ -87,6 +91,7 @@ class Leaflet:
             valid_from=valid_from,
             valid_until=valid_until,
             imported_at=now,
+            updated_at=now,
         )
 
 
@@ -159,6 +164,17 @@ class Offer:
             self.valid_from,
             self.valid_until,
         )
+
+    def runs_on(self, day: date) -> bool:
+        return self.valid_from <= day <= self.valid_until
+
+
+def cheapest_first(offers: Iterable[Offer]) -> list[Offer]:
+    """Offers with a price by price, then those with only a promotion (\"1+1 gratis\")."""
+    return sorted(
+        offers,
+        key=lambda offer: (offer.price_grosze is None, offer.price_grosze or 0, offer.product),
+    )
 
 
 def _cut(text: str, limit: int) -> str:

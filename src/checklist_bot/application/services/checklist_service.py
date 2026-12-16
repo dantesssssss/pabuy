@@ -10,6 +10,7 @@ from uuid import UUID
 from checklist_bot.application.interfaces.clock import Clock, utc_now
 from checklist_bot.application.interfaces.repositories import (
     ChecklistRepository,
+    DealRepository,
     ItemRepository,
     UserRepository,
 )
@@ -17,9 +18,18 @@ from checklist_bot.application.interfaces.unit_of_work import UnitOfWork
 from checklist_bot.application.read_models import ChecklistSummary, ChecklistView, ListChange
 from checklist_bot.application.services.access import (
     ensure_room_for_another_list,
+    other_members,
     require_membership,
 )
-from checklist_bot.domain.entities import MAX_ACTIVE_ITEMS, Checklist, ListItem, ListMember, User
+from checklist_bot.domain.entities import (
+    MAX_ACTIVE_ITEMS,
+    Checklist,
+    ListItem,
+    ListMember,
+    Offer,
+    User,
+)
+from checklist_bot.domain.entities.deals import store_date
 from checklist_bot.domain.enums import ListType
 from checklist_bot.domain.exceptions import (
     InvalidItemTitleError,
@@ -37,12 +47,16 @@ class ChecklistService:
         users: UserRepository,
         uow: UnitOfWork,
         clock: Clock = utc_now,
+        *,
+        deals: DealRepository | None = None,
     ) -> None:
+        """``deals`` is None when this server has no deal search."""
         self._checklists = checklists
         self._items = items
         self._users = users
         self._uow = uow
         self._clock = clock
+        self._deals = deals
 
     async def create_list(self, *, actor: User, name: str, list_type: ListType) -> Checklist:
         """Create a list owned by ``actor``."""
@@ -67,6 +81,8 @@ class ChecklistService:
             role=member.role,
             items=items,
             members={user.id: user for user in users},
+            deal_search=self._deals is not None,
+            deals=await self._best_deals(checklist, items),
         )
 
     async def add_items(
@@ -176,6 +192,19 @@ class ChecklistService:
         await self._uow.commit()
         return ListChange(checklist=checklist, notify=others)
 
+    async def _best_deals(self, checklist: Checklist, items: list[ListItem]) -> dict[UUID, Offer]:
+        """The cheapest offer running today for each open item that has one."""
+        if self._deals is None or not checklist.deal_stores:
+            return {}
+        today = store_date(self._clock())
+        matched = await self._deals.matched_offers(checklist.id, today=today)
+        best: dict[UUID, Offer] = {}
+        for item in items:
+            running = [o for o in matched.get(item.id, []) if o.runs_on(today)]
+            if running and not item.is_completed:
+                best[item.id] = running[0]
+        return best
+
     async def _ensure_room(self, list_id: UUID, *, adding: int) -> None:
         """Raise ``ListFullError`` if ``adding`` more open items would exceed the cap."""
         free = MAX_ACTIVE_ITEMS - await self._items.count_active(list_id)
@@ -202,6 +231,4 @@ class ChecklistService:
         return item, checklist
 
     async def _others(self, list_id: UUID, actor: User) -> list[User]:
-        """The list's members other than ``actor``: who to tell about a change."""
-        members = await self._checklists.members(list_id)
-        return await self._users.get_many([m.user_id for m in members if m.user_id != actor.id])
+        return await other_members(self._checklists, self._users, list_id, actor)

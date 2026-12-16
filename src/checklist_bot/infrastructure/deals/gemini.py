@@ -1,4 +1,5 @@
-"""Reading grocery offers from leaflet pages with Google's Gemini API, over plain REST.
+"""Google's Gemini API over plain REST: reading grocery offers from leaflet pages, and
+matching shopping list items with offers.
 
 The free tier answers "503 high demand" now and then and limits requests per minute and
 per day. Requests are therefore spaced (``min_interval``), retried with backoff, and a
@@ -16,7 +17,8 @@ import time
 from collections.abc import Awaitable, Callable, Sequence
 from datetime import date
 from decimal import Decimal, InvalidOperation
-from typing import Any
+from typing import Any, TypeGuard
+from uuid import UUID
 
 import aiohttp
 
@@ -27,6 +29,7 @@ from checklist_bot.application.interfaces.deals import (
     PageImage,
     QuotaExhaustedError,
 )
+from checklist_bot.domain.entities import ListItem, Offer
 
 logger = logging.getLogger(__name__)
 
@@ -95,6 +98,43 @@ OFFERS_SCHEMA: dict[str, Any] = {
     "required": ["offers"],
 }
 
+# Offers in one matching request: about 20 tokens each, so a request stays near 25,000 tokens.
+MAX_OFFERS_PER_MATCH = 1200
+
+MATCH_PROMPT = """You match a shopping list with offers from Polish store leaflets.
+
+The items are what a shopper wants to buy, written in any language (often Polish, \
+Ukrainian, Russian or English), short or misspelt. The offers are in Polish.
+
+For each item, list the offers that are that product, which the shopper could buy for that \
+item: "молоко" or "milk" matches "Mleko UHT 3,2% 1 l", but not "Czekolada mleczna" or \
+"Kawa z mlekiem". A brand, flavour or size in the item narrows it down; without one, every \
+kind of that product matches. Leave out items that no offer is. Use only the numbers given.
+
+Items:
+{items}
+
+Offers (number: product | price or promotion):
+{offers}"""
+
+MATCH_SCHEMA = {
+    "type": "OBJECT",
+    "properties": {
+        "matches": {
+            "type": "ARRAY",
+            "items": {
+                "type": "OBJECT",
+                "properties": {
+                    "item": {"type": "INTEGER"},
+                    "offers": {"type": "ARRAY", "items": {"type": "INTEGER"}},
+                },
+                "required": ["item", "offers"],
+            },
+        }
+    },
+    "required": ["matches"],
+}
+
 
 class GeminiClient:
     """``generateContent`` with structured JSON output, spaced and retried."""
@@ -106,15 +146,24 @@ class GeminiClient:
         api_key: str,
         model: str,
         min_interval: float,
+        max_attempts: int = MAX_ATTEMPTS,
+        max_retry_delay: float = MAX_RETRY_DELAY_SECONDS,
         api_root: str = API_ROOT,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     ) -> None:
+        """``max_attempts`` and ``max_retry_delay``: smaller where someone waits for the
+        answer (the bot), which gives up rather than wait longer than that to try again."""
         self._session = session
         self._api_key = api_key
         self._url = f"{api_root}/{model}:generateContent"
         self._min_interval = min_interval
+        self._max_attempts = max_attempts
+        self._max_retry_delay = max_retry_delay
         self._sleep = sleep
         self._last_request = -min_interval
+        # Requests from several users go one at a time, spaced. Held only for the spacing
+        # and the request: nobody waits behind someone else's wait to try again.
+        self._turn = asyncio.Lock()
 
     async def generate(self, parts: list[dict[str, Any]], schema: dict[str, Any]) -> Any:
         """The model's JSON answer to ``parts``, shaped by ``schema``."""
@@ -129,17 +178,14 @@ class GeminiClient:
                 "thinkingConfig": {"thinkingLevel": "low"},
             },
         }
-        for attempt in range(1, MAX_ATTEMPTS + 1):
-            wait = self._last_request + self._min_interval - time.monotonic()
-            if wait > 0:
-                await self._sleep(wait)
+        for attempt in range(1, self._max_attempts + 1):
             try:
-                status, data = await self._post(body)
+                status, data = await self._spaced_post(body)
             except (aiohttp.ClientError, TimeoutError) as error:
-                if attempt == MAX_ATTEMPTS:
+                delay = backoff(attempt)
+                if attempt == self._max_attempts or delay > self._max_retry_delay:
                     msg = f"Gemini unreachable: {type(error).__name__}"
                     raise ExtractionError(msg) from error
-                delay = backoff(attempt)
                 logger.info(
                     "Gemini unreachable (%s); trying again in %.0f s", type(error).__name__, delay
                 )
@@ -149,12 +195,23 @@ class GeminiClient:
                 return answer_json(data)
             if status == 429 and is_daily_quota(data):
                 raise QuotaExhaustedError(describe_error(status, data, secret=self._api_key))
-            if status not in RETRYABLE_STATUSES or attempt == MAX_ATTEMPTS:
-                raise ExtractionError(describe_error(status, data, secret=self._api_key))
             delay = retry_delay(data) or backoff(attempt)
+            if (
+                status not in RETRYABLE_STATUSES
+                or attempt == self._max_attempts
+                or delay > self._max_retry_delay
+            ):
+                raise ExtractionError(describe_error(status, data, secret=self._api_key))
             logger.info("Gemini answered HTTP %d; trying again in %.0f s", status, delay)
             await self._sleep(delay)
         raise AssertionError("unreachable")  # pragma: no cover
+
+    async def _spaced_post(self, body: dict[str, Any]) -> tuple[int, Any]:
+        async with self._turn:
+            wait = self._last_request + self._min_interval - time.monotonic()
+            if wait > 0:
+                await self._sleep(wait)
+            return await self._post(body)
 
     async def _post(self, body: dict[str, Any]) -> tuple[int, Any]:
         try:
@@ -200,6 +257,61 @@ class GeminiOfferExtractor:
             )
         data = await self._client.generate(parts, OFFERS_SCHEMA)
         return offer_drafts(data, [page.number for page in pages])
+
+
+class GeminiItemMatcher:
+    """``ItemMatcher``: the items and the offers in one prompt, a request per chunk of offers."""
+
+    def __init__(self, client: GeminiClient) -> None:
+        self._client = client
+
+    async def match(
+        self, items: Sequence[ListItem], offers: Sequence[Offer]
+    ) -> dict[UUID, list[UUID]]:
+        listed = "\n".join(f"{n}: {item.title}" for n, item in enumerate(items))
+        found: dict[UUID, list[UUID]] = {}
+        for start in range(0, len(offers), MAX_OFFERS_PER_MATCH):
+            chunk = offers[start : start + MAX_OFFERS_PER_MATCH]
+            prompt = MATCH_PROMPT.format(items=listed, offers=_offer_lines(chunk))
+            data = await self._client.generate([{"text": prompt}], MATCH_SCHEMA)
+            for item_id, offer_ids in item_matches(data, items, chunk).items():
+                found.setdefault(item_id, []).extend(offer_ids)
+        return found
+
+
+def item_matches(
+    data: Any, items: Sequence[ListItem], offers: Sequence[Offer]
+) -> dict[UUID, list[UUID]]:
+    """The model's numbered answer as IDs. Numbers outside the lists it was given are
+    dropped, so a confused answer can only match too little, never something not shown."""
+    rows = data.get("matches") if isinstance(data, dict) else None
+    if not isinstance(rows, list):
+        msg = "Gemini's answer has no matches list"
+        raise ExtractionError(msg)
+    found: dict[UUID, list[UUID]] = {}
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        item, numbers = row.get("item"), row.get("offers")
+        if not _index(item, len(items)) or not isinstance(numbers, list):
+            continue
+        offer_ids = [offers[n].id for n in numbers if _index(n, len(offers))]
+        if offer_ids:
+            ids = found.setdefault(items[item].id, [])
+            ids.extend(i for i in offer_ids if i not in ids)
+    return found
+
+
+def _index(value: object, size: int) -> TypeGuard[int]:
+    return isinstance(value, int) and not isinstance(value, bool) and 0 <= value < size
+
+
+def _offer_lines(offers: Sequence[Offer]) -> str:
+    lines = []
+    for n, offer in enumerate(offers):
+        deal = f"{offer.price_grosze / 100:.2f} zł" if offer.price_grosze else offer.promo or ""
+        lines.append(f"{n}: {offer.product} | {deal}")
+    return "\n".join(lines)
 
 
 def offer_drafts(data: Any, page_numbers: Sequence[int]) -> list[OfferDraft]:

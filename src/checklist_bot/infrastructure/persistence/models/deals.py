@@ -1,4 +1,5 @@
-"""ORM models for ``leaflets`` and ``offers`` (deal search).
+"""ORM models for deal search: ``leaflets``, ``offers``, ``list_deal_stores`` and
+``item_deals``.
 
 Validity dates are ``DATE`` columns holding Polish calendar dates, as leaflets print them,
 not UTC instants (see docs/DATABASE.md §1). SQLite stores them as ISO text, which compares
@@ -37,6 +38,7 @@ class LeafletModel(Base):
     valid_from: Mapped[date] = mapped_column(Date)
     valid_until: Mapped[date] = mapped_column(Date)
     imported_at: Mapped[datetime] = mapped_column(UtcDateTime)
+    updated_at: Mapped[datetime] = mapped_column(UtcDateTime)
     pages_read: Mapped[int] = mapped_column(Integer)
     finished: Mapped[bool] = mapped_column(Boolean)
 
@@ -64,3 +66,31 @@ class OfferModel(Base):
     valid_from: Mapped[date] = mapped_column(Date)
     valid_until: Mapped[date] = mapped_column(Date)
     page: Mapped[int] = mapped_column(Integer)
+
+
+class ListDealStoreModel(Base):
+    """A store whose deals a shopping list looks for."""
+
+    __tablename__ = "list_deal_stores"
+
+    list_id: Mapped[UUID] = mapped_column(
+        ForeignKey("lists.id", ondelete="CASCADE"), primary_key=True
+    )
+    store: Mapped[Store] = mapped_column(
+        Enum(Store, name="store", native_enum=False, create_constraint=True, length=16),
+        primary_key=True,
+    )
+
+
+class ItemDealModel(Base):
+    """An offer the AI model matched with a list item."""
+
+    __tablename__ = "item_deals"
+
+    item_id: Mapped[UUID] = mapped_column(
+        ForeignKey("list_items.id", ondelete="CASCADE"), primary_key=True
+    )
+    # Indexed: deleting an ended leaflet's offers deletes their matches.
+    offer_id: Mapped[UUID] = mapped_column(
+        ForeignKey("offers.id", ondelete="CASCADE"), primary_key=True, index=True
+    )

@@ -1,9 +1,10 @@
 """Read-only views returned by queries and services, shaped for display."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from datetime import date
 from uuid import UUID
 
-from checklist_bot.domain.entities import Checklist, ListItem, User
+from checklist_bot.domain.entities import Checklist, ListItem, Offer, User
 from checklist_bot.domain.enums import ListType, MemberRole
 
 
@@ -27,6 +28,10 @@ class ChecklistView:
     role: MemberRole
     items: list[ListItem]  # ordered by position
     members: dict[UUID, User]
+    # Whether this server has deal search; it is on for the list if it has deal stores.
+    deal_search: bool = False
+    # The cheapest offer running today for each open item that has one.
+    deals: dict[UUID, Offer] = field(default_factory=dict)
 
     @property
     def active_items(self) -> list[ListItem]:
@@ -48,6 +53,22 @@ class ChecklistView:
     @property
     def is_shared(self) -> bool:
         return len(self.members) > 1
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class DealsView:
+    """A shopping list's deals, for its Deals screen."""
+
+    checklist: Checklist
+    items: list[ListItem]  # the open ones, in list order
+    # The matched offers that have not ended, running and upcoming, by item, cheapest first.
+    offers: dict[UUID, list[Offer]]
+    today: date  # in Poland, where the offers' dates are
+    # Looking for new deals failed just now (the AI model was unreachable or busy): the
+    # offers are those found before.
+    check_failed: bool = False
+    # The user asked for new matches too often today; the deals shown are from earlier.
+    limit_reached: bool = False
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

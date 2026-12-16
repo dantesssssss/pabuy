@@ -1,0 +1,227 @@
+"""Deal search on shopping lists: choosing stores, and matching items with offers.
+
+Matching asks an AI model (``ItemMatcher``), which takes seconds. The items are read under
+the list's lock, and the lock is released before the model is asked; its answer is saved
+afterwards under the lock again, and only if the list still watches the same stores. The
+time the items were read is saved with it. Every item change takes the lock before its
+timestamp, so a change the read missed is stamped later and makes the list due again.
+"""
+
+import logging
+from collections.abc import Mapping, Sequence, Set
+from dataclasses import dataclass, field
+from datetime import date
+from uuid import UUID
+
+from checklist_bot.application.interfaces.clock import Clock, utc_now
+from checklist_bot.application.interfaces.deals import (
+    ExtractionError,
+    ItemMatcher,
+    QuotaExhaustedError,
+)
+from checklist_bot.application.interfaces.repositories import (
+    ChecklistRepository,
+    DealRepository,
+    ItemRepository,
+    UserRepository,
+)
+from checklist_bot.application.interfaces.unit_of_work import UnitOfWork
+from checklist_bot.application.read_models import DealsView, ListChange
+from checklist_bot.application.services.access import other_members, require_membership
+from checklist_bot.domain.entities import Checklist, Offer, User
+from checklist_bot.domain.entities.deals import cheapest_first, store_date
+from checklist_bot.domain.enums import ListType, Store
+from checklist_bot.domain.exceptions import DealsNotAvailableError
+
+logger = logging.getLogger(__name__)
+
+# Offers kept per item: "milk" can match dozens; the Deals screen shows three.
+MAX_MATCHES_PER_ITEM = 8
+# Matches one user may ask for from the bot per day. Every one costs Gemini requests from
+# the server's free-tier quota, which the morning import needs too; the morning run matches
+# changed lists anyway.
+MAX_MATCHES_PER_USER_PER_DAY = 20
+
+
+class MatchBudget:
+    """How many matches each user has asked for from the bot today. Lives as long as the
+    dispatcher; a restart forgets it, which costs at most one more day's allowance."""
+
+    def __init__(self, per_day: int = MAX_MATCHES_PER_USER_PER_DAY) -> None:
+        self._per_day = per_day
+        self._day: date | None = None
+        self._used: dict[UUID, int] = {}
+
+    def left(self, user_id: UUID, day: date) -> bool:
+        return self._used.get(user_id, 0) < self._per_day if day == self._day else True
+
+    def take(self, user_id: UUID, day: date) -> bool:
+        """Count one match for the user, if they have one left today."""
+        if day != self._day:
+            self._day, self._used = day, {}
+        if not self.left(user_id, day):
+            return False
+        self._used[user_id] = self._used.get(user_id, 0) + 1
+        return True
+
+
+@dataclass(kw_only=True)
+class MatchReport:
+    matched: int = 0
+    failures: list[str] = field(default_factory=list)
+    quota_exhausted: bool = False
+
+
+class DealService:
+    def __init__(
+        self,
+        checklists: ChecklistRepository,
+        items: ItemRepository,
+        deals: DealRepository,
+        users: UserRepository,
+        uow: UnitOfWork,
+        *,
+        matcher: ItemMatcher,
+        clock: Clock = utc_now,
+        budget: MatchBudget | None = None,
+    ) -> None:
+        """``budget``: how often users may have lists matched; None for the daily job."""
+        self._checklists = checklists
+        self._items = items
+        self._deals = deals
+        self._users = users
+        self._uow = uow
+        self._matcher = matcher
+        self._clock = clock
+        self._budget = budget
+
+    async def deal_list(self, *, actor: User, list_id: UUID) -> Checklist:
+        """The list with its deal stores, if ``actor`` is a member. Shopping lists only."""
+        checklist, _ = await require_membership(self._checklists, actor, list_id)
+        if checklist.list_type is not ListType.SHOPPING:
+            raise DealsNotAvailableError
+        return checklist
+
+    async def set_store(
+        self, *, actor: User, list_id: UUID, store: Store, watch: bool
+    ) -> ListChange:
+        """Start or stop looking for deals at one store. Any member may."""
+        # Under the lock, so that two members choosing stores at once both count.
+        await self._checklists.lock(list_id)
+        checklist = await self.deal_list(actor=actor, list_id=list_id)
+        stores = checklist.deal_stores | {store} if watch else checklist.deal_stores - {store}
+        return await self._save_stores(actor, checklist, stores)
+
+    async def turn_off(self, *, actor: User, list_id: UUID) -> ListChange:
+        await self._checklists.lock(list_id)
+        checklist = await self.deal_list(actor=actor, list_id=list_id)
+        return await self._save_stores(actor, checklist, frozenset())
+
+    async def needs_matching(self, *, actor: User, list_id: UUID) -> bool:
+        """Whether showing the list's deals asks the AI model first, which takes a while."""
+        await self.deal_list(actor=actor, list_id=list_id)
+        today = store_date(self._clock())
+        if self._budget is not None and not self._budget.left(actor.id, today):
+            return False
+        return await self._deals.needs_matching(list_id)
+
+    async def deals(self, *, actor: User, list_id: UUID) -> DealsView:
+        """The list's deals, matching its items with offers first if that is due."""
+        checklist = await self.deal_list(actor=actor, list_id=list_id)
+        today = store_date(self._clock())
+        check_failed = limit_reached = False
+        if await self._deals.needs_matching(list_id):
+            if self._budget is not None and not self._budget.take(actor.id, today):
+                limit_reached = True
+            else:
+                try:
+                    await self._match(checklist)
+                except ExtractionError as error:
+                    # Shown as such, with the deals found before: the model is often busy.
+                    logger.warning("Could not match list %s with offers: %s", list_id, error)
+                    check_failed = True
+        items = [item for item in await self._items.for_list(list_id) if not item.is_completed]
+        matched = await self._deals.matched_offers(list_id, today=today)
+        return DealsView(
+            checklist=checklist,
+            items=items,
+            offers={item.id: matched[item.id] for item in items if item.id in matched},
+            today=today,
+            check_failed=check_failed,
+            limit_reached=limit_reached,
+        )
+
+    async def match_lists(self) -> MatchReport:
+        """Match every list that is due (the daily job, after importing leaflets)."""
+        report = MatchReport()
+        for list_id in await self._deals.lists_needing_matching():
+            checklist = await self._checklists.get(list_id)
+            if checklist is None:
+                continue
+            try:
+                await self._match(checklist)
+            except QuotaExhaustedError:
+                report.quota_exhausted = True
+                break
+            except ExtractionError as error:
+                report.failures.append(f"list {list_id}: {error}")
+                continue
+            report.matched += 1
+        return report
+
+    async def _save_stores(
+        self, actor: User, checklist: Checklist, stores: Set[Store]
+    ) -> ListChange:
+        others: list[User] = []
+        if checklist.set_deal_stores(stores, now=self._clock()):
+            await self._checklists.update(checklist)
+            await self._deals.forget_matches(checklist.id)
+            others = await other_members(self._checklists, self._users, checklist.id, actor)
+        # Commit even if nothing changed, to release the lock.
+        await self._uow.commit()
+        return ListChange(checklist=checklist, notify=others)
+
+    async def _match(self, checklist: Checklist) -> None:
+        """Ask the model which offers the list's open items are, and save its answer.
+
+        On any failure nothing is left uncommitted, so the caller may tell the user at once.
+        """
+        try:
+            # Read under the lock: a change being saved right now is either seen or stamped
+            # after ``read_at``.
+            await self._checklists.lock(checklist.id)
+            read_at = self._clock()
+            today = store_date(read_at)
+            items = [i for i in await self._items.for_list(checklist.id) if not i.is_completed]
+            offers: list[Offer] = []
+            if items and checklist.deal_stores:
+                offers = await self._deals.current_offers(checklist.deal_stores, today=today)
+            # Released while the model thinks: nobody must wait for it.
+            await self._uow.commit()
+            found = await self._matcher.match(items, offers) if items and offers else {}
+
+            await self._checklists.lock(checklist.id)
+            current = await self._checklists.get(checklist.id)
+            if current is not None and current.deal_stores == checklist.deal_stores:
+                matches = best_matches(found, offers, today)
+                await self._deals.replace_matches(checklist.id, matches, matched_at=read_at)
+            await self._uow.commit()
+        except Exception:
+            await self._uow.rollback()
+            raise
+
+
+def best_matches(
+    found: Mapping[UUID, Sequence[UUID]], offers: Sequence[Offer], today: date
+) -> dict[UUID, list[UUID]]:
+    """Each item's matches worth keeping: those running today, cheapest first, then those
+    starting later, up to ``MAX_MATCHES_PER_ITEM``. So the 🏷 price on an item, the cheapest
+    offer running today, is never one of those cut."""
+    by_id = {offer.id: offer for offer in offers}
+    kept: dict[UUID, list[UUID]] = {}
+    for item_id, offer_ids in found.items():
+        matched = [by_id[i] for i in dict.fromkeys(offer_ids) if i in by_id]
+        running = cheapest_first(o for o in matched if o.runs_on(today))
+        later = cheapest_first(o for o in matched if not o.runs_on(today))
+        kept[item_id] = [o.id for o in [*running, *later][:MAX_MATCHES_PER_ITEM]]
+    return kept

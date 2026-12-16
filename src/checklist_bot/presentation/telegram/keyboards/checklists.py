@@ -1,7 +1,7 @@
 """Callback data and inline keyboards for lists and items.
 
 Callback data must fit in 64 bytes. A UUID packs to 32 hex characters, so each callback
-carries at most one ID; the largest (``SetItemDone``) is 39 bytes. View options travel in
+carries at most one ID; the largest here (``SetItemDone``) is 39 bytes. View options travel in
 the callback data, so rendering needs no stored state.
 """
 
@@ -18,6 +18,7 @@ from checklist_bot.presentation.telegram.texts import (
     MAX_DONE_SHOWN,
     TYPE_ICONS,
     TYPE_LABELS,
+    deal_mark,
     display_name,
 )
 
@@ -67,6 +68,14 @@ class ShowMembers(CallbackData, prefix="lm"):
     list_id: UUID
 
 
+class ShowDeals(CallbackData, prefix="dv"):
+    list_id: UUID
+
+
+class DealStores(CallbackData, prefix="ds"):
+    list_id: UUID
+
+
 def overview_keyboard(summaries: list[ChecklistSummary]) -> InlineKeyboardMarkup:
     builder = InlineKeyboardBuilder()
     for summary in summaries:
@@ -103,8 +112,9 @@ def checklist_keyboard(
     rows: list[int] = []
 
     for item in view.active_items:
+        deal = view.deals.get(item.id)
         builder.button(
-            text=f"☐ {item.title}",
+            text=f"☐ {item.title}" + (f" · 🏷 {deal_mark(deal)}" if deal else ""),
             callback_data=SetItemDone(item_id=item.id, done=True, show_done=show_done),
         )
         rows.append(1)
@@ -128,6 +138,14 @@ def checklist_keyboard(
                 callback_data=OpenList(list_id=list_id, show_done=True),
             )
             rows.append(1)
+
+    if view.deal_search and view.checklist.list_type is ListType.SHOPPING:
+        if view.checklist.deal_stores:
+            count = f" ({len(view.deals)})" if view.deals else ""
+            builder.button(text=f"🏷 Deals{count}", callback_data=ShowDeals(list_id=list_id))
+        else:
+            builder.button(text="🏷 Find deals", callback_data=DealStores(list_id=list_id))
+        rows.append(1)
 
     builder.button(text="✏️ Edit", callback_data=OpenList(list_id=list_id, editing=True))
     builder.button(text="👥 Members", callback_data=ShowMembers(list_id=list_id))

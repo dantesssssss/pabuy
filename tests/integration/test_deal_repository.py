@@ -51,7 +51,7 @@ async def test_leaflets_are_known_per_store_with_how_far_they_were_read(
     async with session_factory() as session:
         deals = SqlAlchemyDealRepository(session)
         lidl = leaflet("lidl-1", date(2026, 12, 20))
-        lidl.read_through(4)
+        lidl.read_through(4, now=NOW)
         await deals.save_leaflet(lidl, [offer(lidl, "Mleko")])
         await deals.save_leaflet(leaflet("hebe-1", date(2026, 12, 24), Store.HEBE), [])
         await session.commit()
@@ -72,13 +72,13 @@ async def test_saving_again_records_progress_and_adds_the_new_offers(
     first, second = offer(lidl, "Mleko"), offer(lidl, "Masło")
     async with session_factory() as session:
         deals = SqlAlchemyDealRepository(session)
-        lidl.read_through(4)
+        lidl.read_through(4, now=NOW)
         await deals.save_leaflet(lidl, [first])
         await session.commit()
 
     async with session_factory() as session:
         deals = SqlAlchemyDealRepository(session)
-        lidl.read_through(8)
+        lidl.read_through(8, now=NOW)
         lidl.finish()
         await deals.save_leaflet(lidl, [second])
         await session.commit()

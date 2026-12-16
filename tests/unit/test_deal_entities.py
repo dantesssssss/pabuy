@@ -5,7 +5,7 @@ from datetime import UTC, date, datetime
 import pytest
 
 from checklist_bot.domain.entities import Leaflet, Offer
-from checklist_bot.domain.entities.deals import MAX_PRODUCT_LENGTH, store_date
+from checklist_bot.domain.entities.deals import MAX_PRODUCT_LENGTH, cheapest_first, store_date
 from checklist_bot.domain.enums import Store
 from checklist_bot.domain.exceptions import InvalidLeafletDataError
 
@@ -116,9 +116,27 @@ def test_the_same_offer_printed_twice_has_one_key() -> None:
 
 def test_reading_progress_only_moves_forward() -> None:
     read = leaflet()
-    read.read_through(4)
-    read.read_through(8)
+    read.read_through(4, now=NOW)
+    read.read_through(8, now=NOW)
 
     assert (read.pages_read, read.finished) == (8, False)
     with pytest.raises(InvalidLeafletDataError):
-        read.read_through(4)
+        read.read_through(4, now=NOW)
+
+
+def test_offers_are_ranked_by_price_then_promotion_only_ones() -> None:
+    butter = offer(product="Masło", price_grosze=599)
+    cheap_butter = offer(product="Masło Polskie", price_grosze=449)
+    two_for_one = offer(product="Masło Ekstra", price_grosze=None, promo="1+1 gratis")
+
+    assert cheapest_first([two_for_one, butter, cheap_butter]) == [
+        cheap_butter,
+        butter,
+        two_for_one,
+    ]
+
+
+def test_an_offer_runs_from_its_first_day_to_its_last() -> None:
+    made = offer(valid_from=date(2026, 12, 15), valid_until=date(2026, 12, 16))
+
+    assert [made.runs_on(date(2026, 12, d)) for d in (14, 15, 16, 17)] == [False, True, True, False]

@@ -1,19 +1,21 @@
 """Message texts. Messages use HTML parse mode: every user-provided string goes through
 ``html.quote``. Button labels are plain text and need no escaping."""
 
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
+from datetime import date
 
 from aiogram import html
 
 from checklist_bot.application.read_models import (
     ChecklistSummary,
     ChecklistView,
+    DealsView,
     InvitationPreview,
     MembersView,
 )
-from checklist_bot.domain.entities import MAX_MEMBERS_PER_LIST, Checklist, ListItem, User
+from checklist_bot.domain.entities import MAX_MEMBERS_PER_LIST, Checklist, ListItem, Offer, User
 from checklist_bot.domain.entities.invitation import INVITATION_LIFETIME
-from checklist_bot.domain.enums import ListType, MemberRole
+from checklist_bot.domain.enums import ListType, MemberRole, Store
 
 TYPE_ICONS = {ListType.TODO: "📝", ListType.SHOPPING: "🛒"}
 TYPE_LABELS = {ListType.TODO: "To-do", ListType.SHOPPING: "Shopping"}
@@ -200,3 +202,139 @@ def digest_text(checklist: Checklist, author: User, lines: Sequence[str]) -> str
         f"✏️ {_name(author)} changed {TYPE_ICONS[checklist.list_type]} {_list(checklist)}:\n"
         f"{changes}\n\nSee the whole list with /lists."
     )
+
+
+def deal_stores_line(stores: Collection[Store]) -> str:
+    if not stores:
+        return "🏷 turned deal search off"
+    return f"🏷 now looks for deals at {store_names(stores)}"
+
+
+# --- Deal search ---
+
+STORE_NAMES = {
+    Store.LIDL: "Lidl",
+    Store.BIEDRONKA: "Biedronka",
+    Store.AUCHAN: "Auchan",
+    Store.ROSSMANN: "Rossmann",
+    Store.HEBE: "Hebe",
+}
+_WEEKDAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
+# Offers per item on the Deals screen; the rest are counted.
+MAX_OFFERS_SHOWN = 3
+MAX_PRODUCT_SHOWN = 80
+# Below Telegram's 4096 characters, leaving room for the closing lines.
+MAX_DEALS_TEXT = 3600
+LOOKING_FOR_DEALS = "🔎 Looking for deals…"
+
+
+def store_names(stores: Collection[Store]) -> str:
+    """The stores in a fixed order, e.g. "Lidl, Biedronka" (plain text)."""
+    return ", ".join(STORE_NAMES[store] for store in Store if store in stores)
+
+
+def price_text(grosze: int) -> str:
+    return f"{grosze // 100},{grosze % 100:02d} zł"
+
+
+def deal_mark(offer: Offer) -> str:
+    """An offer in a few characters, for an item's button: its price, or its promotion."""
+    if offer.price_grosze is not None:
+        return price_text(offer.price_grosze)
+    return (offer.promo or "")[:20]
+
+
+def stores_text(checklist: Checklist) -> str:
+    return (
+        f"🏷 <b>Deal search</b> for {TYPE_ICONS[checklist.list_type]} {_list(checklist)}\n"
+        "Pick the stores you shop at. Every morning their new leaflets are read, and items on "
+        "offer get a 🏷 with the price.\n\n"
+        "<i>To find the offers, the names of this list's items are sent to Google Gemini.</i>"
+    )
+
+
+def looking_for_deals_text() -> str:
+    return f"{LOOKING_FOR_DEALS}\n<i>This takes a few seconds.</i>"
+
+
+def deals_text(view: DealsView) -> str:
+    checklist = view.checklist
+    lines = [f"🏷 <b>Deals</b> for {TYPE_ICONS[checklist.list_type]} {_list(checklist)}"]
+    if not checklist.deal_stores:
+        return lines[0] + "\n\nDeal search is off. Pick stores to turn it on."
+    lines.append(f"At {store_names(checklist.deal_stores)}")
+    if view.limit_reached:
+        lines.append(
+            "\n<i>You have looked for new deals often today, the most there is. These were "
+            "found earlier; the list is checked again tomorrow morning.</i>"
+        )
+    if view.check_failed:
+        found_before = " These were found earlier." if view.offers else ""
+        lines.append(
+            "\n<i>Couldn't look for new deals just now. Try again in a few minutes."
+            f"{found_before}</i>"
+        )
+
+    if not view.items:
+        return "\n".join([*lines, "", "No open items to find deals for."])
+    if not view.offers:
+        if view.check_failed or view.limit_reached:
+            return "\n".join(lines)
+        return "\n".join([*lines, "", "No deals for this list's items in the current leaflets."])
+
+    sections = [
+        _deals_section(item, view.offers[item.id], view.today)
+        for item in view.items
+        if item.id in view.offers
+    ]
+    body: list[str] = []
+    length = sum(len(line) + 1 for line in lines)
+    for shown, section in enumerate(sections):
+        if length + len(section) > MAX_DEALS_TEXT:
+            body.append(f"…and deals for {len(sections) - shown} more items.")
+            break
+        body.append(section)
+        length += len(section) + 2
+    without = [item for item in view.items if item.id not in view.offers]
+    if without and length < MAX_DEALS_TEXT:
+        names = ", ".join(_title(item.title) for item in without[:MAX_TITLES_PER_LINE])
+        more = len(without) - MAX_TITLES_PER_LINE
+        body.append(
+            f"<i>No deals for {names}" + (f" and {more} more" if more > 0 else "") + ".</i>"
+        )
+    return "\n".join(lines) + "\n\n" + "\n\n".join(body)
+
+
+def _deals_section(item: ListItem, offers: Sequence[Offer], today: date) -> str:
+    lines = [f"<b>{_title(item.title)}</b>"]
+    lines.extend(f"• {_offer_line(offer, today)}" for offer in offers[:MAX_OFFERS_SHOWN])
+    if len(offers) > MAX_OFFERS_SHOWN:
+        lines.append(f"  and {len(offers) - MAX_OFFERS_SHOWN} more")
+    return "\n".join(lines)
+
+
+def _offer_line(offer: Offer, today: date) -> str:
+    """E.g. "Lidl: Mleko 1 l — <b>2,99 zł</b> (was 3,79 zł), z Lidl Plus, until Sat 20.12"."""
+    product = offer.product
+    if len(product) > MAX_PRODUCT_SHOWN:
+        product = f"{product[: MAX_PRODUCT_SHOWN - 1]}…"
+    details: list[str] = []
+    if offer.price_grosze is not None:
+        price = f"<b>{price_text(offer.price_grosze)}</b>"
+        regular = offer.regular_price_grosze
+        if regular is not None and regular > offer.price_grosze:
+            price += f" (was {price_text(regular)})"
+        details.append(price)
+    if offer.promo:
+        details.append(html.quote(offer.promo) if details else f"<b>{html.quote(offer.promo)}</b>")
+    if offer.conditions:
+        details.append(html.quote(offer.conditions))
+    if offer.valid_from > today:
+        details.append(f"from {_day(offer.valid_from)} to {_day(offer.valid_until)}")
+    else:
+        details.append(f"until {_day(offer.valid_until)}")
+    return f"{STORE_NAMES[offer.store]}: {html.quote(product)} — {', '.join(details)}"
+
+
+def _day(day: date) -> str:
+    return f"{_WEEKDAYS[day.weekday()]} {day:%d.%m}"

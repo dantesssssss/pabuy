@@ -1,15 +1,18 @@
-"""Gemini over REST: retries, quotas, what is sent, and how answers become offer drafts.
+"""Gemini over REST: retries, quotas, what is sent, how answers become offer drafts, and
+matching list items with offers.
 
 The client talks to a local aiohttp server standing in for the API; waits are recorded, not
 slept.
 """
 
+import asyncio
 import base64
 import json
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import UTC, date, datetime
 from typing import Any
+from uuid import uuid4
 
 import aiohttp
 import pytest
@@ -22,13 +25,17 @@ from checklist_bot.application.interfaces.deals import (
     PageImage,
     QuotaExhaustedError,
 )
+from checklist_bot.domain.entities import Leaflet, ListItem, Offer
 from checklist_bot.domain.enums import Store
+from checklist_bot.infrastructure.deals import gemini
 from checklist_bot.infrastructure.deals.gemini import (
     MAX_ATTEMPTS,
     OFFERS_SCHEMA,
     GeminiClient,
+    GeminiItemMatcher,
     GeminiOfferExtractor,
     describe_error,
+    item_matches,
     offer_drafts,
     parse_price,
 )
@@ -251,6 +258,85 @@ async def test_an_answer_cut_short_is_an_error(client: GeminiClient, api: FakeAp
         await client.generate([{"text": "hi"}], OFFERS_SCHEMA)
 
 
+async def test_the_bot_gives_up_sooner(api: FakeApi) -> None:
+    app = web.Application()
+    app.router.add_post("/{tail:.*}", api.handle)
+    api.replies = [(503, HIGH_DEMAND)] * 2
+    async with TestServer(app) as server, aiohttp.ClientSession() as session:
+        impatient = GeminiClient(
+            session,
+            api_key=API_KEY,
+            model="m",
+            min_interval=0,
+            max_attempts=2,
+            api_root=str(server.make_url("/models")),
+            sleep=api.sleep,
+        )
+        with pytest.raises(ExtractionError, match="503"):
+            await impatient.generate([{"text": "hi"}], OFFERS_SCHEMA)
+
+    assert len(api.requests) == 2
+
+
+async def test_the_bot_gives_up_rather_than_wait_long_to_try_again(api: FakeApi) -> None:
+    app = web.Application()
+    app.router.add_post("/{tail:.*}", api.handle)
+    api.replies = [
+        (429, quota_error("GenerateRequestsPerMinutePerProjectPerModel-FreeTier", "58s")),
+    ]
+    async with TestServer(app) as server, aiohttp.ClientSession() as session:
+        impatient = GeminiClient(
+            session,
+            api_key=API_KEY,
+            model="m",
+            min_interval=0,
+            max_attempts=2,
+            max_retry_delay=10,
+            api_root=str(server.make_url("/models")),
+            sleep=api.sleep,
+        )
+        with pytest.raises(ExtractionError, match="429"):
+            await impatient.generate([{"text": "hi"}], OFFERS_SCHEMA)
+
+    assert (len(api.requests), api.waits) == (1, [])
+
+
+async def test_nobody_waits_behind_someone_elses_wait_to_try_again(
+    client: GeminiClient, api: FakeApi
+) -> None:
+    api.replies = [(503, HIGH_DEMAND), (200, NO_OFFERS), (200, NO_OFFERS)]
+
+    await asyncio.gather(
+        client.generate([{"text": "first"}], OFFERS_SCHEMA),
+        client.generate([{"text": "second"}], OFFERS_SCHEMA),
+    )
+
+    sent = [body["contents"][0]["parts"][0]["text"] for _, _, body in api.requests]
+    assert sent == ["first", "second", "first"]
+
+
+async def test_requests_made_at_once_are_spaced_too(api: FakeApi) -> None:
+    app = web.Application()
+    app.router.add_post("/{tail:.*}", api.handle)
+    api.replies = [(200, NO_OFFERS), (200, NO_OFFERS)]
+    async with TestServer(app) as server, aiohttp.ClientSession() as session:
+        spaced = GeminiClient(
+            session,
+            api_key=API_KEY,
+            model="m",
+            min_interval=4.0,
+            api_root=str(server.make_url("/models")),
+            sleep=api.sleep,
+        )
+        await asyncio.gather(
+            spaced.generate([{"text": "1"}], OFFERS_SCHEMA),
+            spaced.generate([{"text": "2"}], OFFERS_SCHEMA),
+        )
+
+    [wait] = api.waits
+    assert 3.0 < wait <= 4.0
+
+
 async def test_requests_are_spaced_by_the_minimum_interval(api: FakeApi) -> None:
     app = web.Application()
     app.router.add_post("/{tail:.*}", api.handle)
@@ -366,3 +452,98 @@ def test_malformed_rows_are_dropped_and_misread_fields_cleared() -> None:
 def test_an_answer_without_an_offers_list_is_an_error() -> None:
     with pytest.raises(ExtractionError):
         offer_drafts({"items": []}, [1])
+
+
+# --- Matching list items with offers ---
+
+LEAFLET = Leaflet.create(
+    store=Store.LIDL,
+    source_id="l1",
+    title="Leaflet",
+    source_url="https://www.gazetkowo.pl/x",
+    valid_from=date(2026, 12, 14),
+    valid_until=date(2026, 12, 20),
+    now=datetime(2026, 12, 15, tzinfo=UTC),
+)
+
+
+def list_items(*titles: str) -> list[ListItem]:
+    list_id = uuid4()
+    return [
+        ListItem.create(
+            list_id=list_id, title=t, position=n, now=datetime(2026, 12, 15, tzinfo=UTC)
+        )
+        for n, t in enumerate(titles, start=1)
+    ]
+
+
+def offers(*products: str) -> list[Offer]:
+    return [
+        Offer.create(
+            leaflet=LEAFLET,
+            product=product,
+            price_grosze=None if product.startswith("Masło") else 279,
+            regular_price_grosze=None,
+            promo="1+1 gratis" if product.startswith("Masło") else None,
+            conditions=None,
+            valid_from=None,
+            valid_until=None,
+            page=1,
+        )
+        for product in products
+    ]
+
+
+async def test_the_matcher_numbers_items_and_offers_and_reads_the_numbers_back(
+    client: GeminiClient, api: FakeApi
+) -> None:
+    milk, bread = list_items("молоко", "Chleb")
+    uht, butter = offers("Mleko UHT 1 l", "Masło 200 g")
+    api.replies = [(200, answer({"matches": [{"item": 0, "offers": [0]}]}))]
+
+    found = await GeminiItemMatcher(client).match([milk, bread], [uht, butter])
+
+    assert found == {milk.id: [uht.id]}
+    [(_, _, body)] = api.requests
+    prompt = body["contents"][0]["parts"][0]["text"]
+    assert "0: молоко\n1: Chleb" in prompt
+    assert "0: Mleko UHT 1 l | 2.79 zł\n1: Masło 200 g | 1+1 gratis" in prompt
+
+
+async def test_many_offers_are_sent_in_parts_and_numbered_per_part(
+    client: GeminiClient, api: FakeApi, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(gemini, "MAX_OFFERS_PER_MATCH", 2)
+    [milk] = list_items("Mleko")
+    uht, butter, fresh = offers("Mleko UHT", "Masło", "Mleko świeże")
+    api.replies = [
+        (200, answer({"matches": [{"item": 0, "offers": [0]}]})),
+        (200, answer({"matches": [{"item": 0, "offers": [0]}]})),
+    ]
+
+    found = await GeminiItemMatcher(client).match([milk], [uht, butter, fresh])
+
+    assert found == {milk.id: [uht.id, fresh.id]}
+    assert len(api.requests) == 2
+
+
+def test_numbers_that_were_never_given_are_dropped() -> None:
+    milk, bread = list_items("Mleko", "Chleb")
+    uht, fresh = offers("Mleko UHT", "Mleko świeże")
+    data = {
+        "matches": [
+            {"item": 0, "offers": [1, 1, 7, -1, True, "0"]},
+            {"item": 5, "offers": [0]},
+            {"item": True, "offers": [0]},
+            {"item": 1, "offers": []},
+            {"item": 1},
+            "not a match",
+        ]
+    }
+
+    assert item_matches(data, [milk, bread], [uht, fresh]) == {milk.id: [fresh.id]}
+
+
+def test_an_answer_without_a_matches_list_is_an_error() -> None:
+    with pytest.raises(ExtractionError):
+        item_matches({"offers": []}, list_items("Mleko"), offers("Mleko"))

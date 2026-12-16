@@ -137,7 +137,7 @@ class LeafletImportService:
             images = [await self._source.download(page) for page in batch]
             drafts = await self._extractor.extract(ref, images)
             offers = _new(_offers(leaflet, drafts), seen)
-            leaflet.read_through(batch[-1].number)
+            leaflet.read_through(batch[-1].number, now=self._clock())
             await self._deals.save_leaflet(leaflet, offers)
             await self._uow.commit()
             logger.info(

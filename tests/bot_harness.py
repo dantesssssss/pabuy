@@ -39,6 +39,7 @@ from aiogram.types import (
 from aiogram.types import User as TelegramUser
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from checklist_bot.application.interfaces.deals import ItemMatcher
 from checklist_bot.presentation.telegram.digests import ChangeDigests
 from checklist_bot.presentation.telegram.dispatcher import create_dispatcher
 
@@ -191,6 +192,7 @@ class BotHarness:
         blocked_by: frozenset[int] = frozenset(),
         answers_fail: bool = False,
         alongside: "BotHarness | None" = None,
+        item_matcher: ItemMatcher | None = None,
     ) -> None:
         self.user = user
         self.chat = Chat(id=user.id, type="private")
@@ -207,15 +209,20 @@ class BotHarness:
         self.bot = Bot("123456:TEST", session=self.telegram)
         # Change digests go out in the background; their pauses pass at once (`FakeTime`) and
         # the harness waits for them after every update, so tests see the messages at once.
-        # Pass another user's harness as `alongside` to share its digests and time, as all
-        # users share one dispatcher in production.
+        # Pass another user's harness as `alongside` to share its digests, time and deal
+        # search, as all users share one dispatcher in production. Without an `item_matcher`
+        # the bot has no deal search, as on a server without a Gemini key.
         if alongside is None:
             self.time = FakeTime()
             self.digests = ChangeDigests(clock=self.time.clock, sleep=self.time.sleep)
+            self.item_matcher = item_matcher
         else:
             self.time, self.digests = alongside.time, alongside.digests
+            self.item_matcher = item_matcher or alongside.item_matcher
         self.dispatcher = create_dispatcher(
-            session_factory=session_factory, change_digests=self.digests
+            session_factory=session_factory,
+            change_digests=self.digests,
+            item_matcher=self.item_matcher,
         )
 
     async def send(

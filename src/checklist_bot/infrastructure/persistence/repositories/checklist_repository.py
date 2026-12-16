@@ -10,9 +10,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from checklist_bot.application.read_models import ChecklistSummary
 from checklist_bot.domain.entities import Checklist, ListItem, ListMember
-from checklist_bot.domain.enums import MemberRole
+from checklist_bot.domain.enums import MemberRole, Store
 from checklist_bot.infrastructure.persistence.models import (
     ChecklistModel,
+    ListDealStoreModel,
     ListItemModel,
     ListMemberModel,
 )
@@ -33,6 +34,7 @@ class SqlAlchemyChecklistRepository:
                 updated_at=checklist.updated_at,
             )
         )
+        self._session.add_all(_deal_store_models(checklist))
         # One flush suffices: SQLAlchemy orders the INSERTs by foreign key.
         await self.add_member(owner)
 
@@ -42,6 +44,11 @@ class SqlAlchemyChecklistRepository:
             .where(ChecklistModel.id == checklist.id)
             .values(name=checklist.name, updated_at=checklist.updated_at)
         )
+        await self._session.execute(
+            delete(ListDealStoreModel).where(ListDealStoreModel.list_id == checklist.id)
+        )
+        self._session.add_all(_deal_store_models(checklist))
+        await self._session.flush()
 
     async def add_member(self, member: ListMember) -> None:
         self._session.add(
@@ -63,7 +70,12 @@ class SqlAlchemyChecklistRepository:
 
     async def get(self, list_id: UUID) -> Checklist | None:
         model = await self._session.get(ChecklistModel, list_id, populate_existing=True)
-        return None if model is None else _checklist(model)
+        if model is None:
+            return None
+        stores = await self._session.scalars(
+            select(ListDealStoreModel.store).where(ListDealStoreModel.list_id == list_id)
+        )
+        return _checklist(model, frozenset(stores))
 
     async def get_member(self, list_id: UUID, user_id: UUID) -> ListMember | None:
         model = await self._session.get(ListMemberModel, (list_id, user_id), populate_existing=True)
@@ -190,7 +202,7 @@ class SqlAlchemyItemRepository:
         return cast(CursorResult[Any], result).rowcount
 
 
-def _checklist(model: ChecklistModel) -> Checklist:
+def _checklist(model: ChecklistModel, deal_stores: frozenset[Store]) -> Checklist:
     return Checklist(
         id=model.id,
         name=model.name,
@@ -198,7 +210,12 @@ def _checklist(model: ChecklistModel) -> Checklist:
         owner_id=model.owner_id,
         created_at=model.created_at,
         updated_at=model.updated_at,
+        deal_stores=deal_stores,
     )
+
+
+def _deal_store_models(checklist: Checklist) -> list[ListDealStoreModel]:
+    return [ListDealStoreModel(list_id=checklist.id, store=s) for s in checklist.deal_stores]
 
 
 def _member(model: ListMemberModel) -> ListMember:

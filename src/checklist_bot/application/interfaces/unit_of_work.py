@@ -12,3 +12,9 @@ class UnitOfWork(Protocol):
     """
 
     async def commit(self) -> None: ...
+
+    async def rollback(self) -> None:
+        """Discard uncommitted changes and release the write lock now, not when the update
+        ends: for a service whose failure is shown to the user (Telegram is never called with
+        a write transaction open)."""
+        ...

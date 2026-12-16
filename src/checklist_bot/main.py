@@ -1,7 +1,8 @@
 """Entry point and composition root: wires configuration, persistence and Telegram together.
 
 ``checklist-bot`` runs the bot. ``checklist-bot deals`` imports this week's store leaflets
-once and exits; checklist-bot-deals.timer runs it every morning on the server.
+once, matches the shopping lists that watch stores with their offers, and exits;
+checklist-bot-deals.timer runs it every morning on the server.
 """
 
 import argparse
@@ -9,23 +10,39 @@ import asyncio
 import logging
 import sys
 from collections.abc import Sequence
+from contextlib import AsyncExitStack
 from dataclasses import dataclass
 
 import aiohttp
 from aiogram.exceptions import TelegramUnauthorizedError
-from pydantic import ValidationError
+from pydantic import SecretStr, ValidationError
 
+from checklist_bot.application.interfaces.deals import ItemMatcher
+from checklist_bot.application.services.deal_service import DealService
 from checklist_bot.application.services.leaflet_import_service import LeafletImportService
 from checklist_bot.config import Settings, get_settings
 from checklist_bot.domain.enums import Store
 from checklist_bot.infrastructure.deals.gazetkowo import GazetkowoSource
-from checklist_bot.infrastructure.deals.gemini import GeminiClient, GeminiOfferExtractor
+from checklist_bot.infrastructure.deals.gemini import (
+    MAX_ATTEMPTS,
+    MAX_RETRY_DELAY_SECONDS,
+    GeminiClient,
+    GeminiItemMatcher,
+    GeminiOfferExtractor,
+)
 from checklist_bot.infrastructure.persistence.database import (
     create_database_engine,
     create_session_factory,
 )
+from checklist_bot.infrastructure.persistence.repositories.checklist_repository import (
+    SqlAlchemyChecklistRepository,
+    SqlAlchemyItemRepository,
+)
 from checklist_bot.infrastructure.persistence.repositories.deal_repository import (
     SqlAlchemyDealRepository,
+)
+from checklist_bot.infrastructure.persistence.repositories.user_repository import (
+    SqlAlchemyUserRepository,
 )
 from checklist_bot.infrastructure.persistence.unit_of_work import SqlAlchemyUnitOfWork
 from checklist_bot.presentation.telegram.bot import create_bot
@@ -44,6 +61,11 @@ EXIT_CONFIG_ERROR = 78
 USER_AGENT = "checklist-bot"
 # Gemini can take a minute or two on a busy free tier; gazetkowo answers in a second.
 DEALS_HTTP_TIMEOUT = aiohttp.ClientTimeout(total=300, connect=30)
+# In the bot someone waits for the answer: give up sooner, and show the deals found before.
+# A match of a few hundred offers takes about 3 seconds.
+BOT_GEMINI_TIMEOUT = aiohttp.ClientTimeout(total=30, connect=10)
+BOT_GEMINI_ATTEMPTS = 2
+BOT_GEMINI_MAX_RETRY_DELAY = 10.0
 
 
 def configure_logging(level: str) -> None:
@@ -57,20 +79,61 @@ async def run(settings: Settings) -> None:
     """Build the object graph and long-poll Telegram until interrupted (Ctrl+C / SIGTERM)."""
     engine = create_database_engine(settings.database_url)
     bot = create_bot(settings.bot_token)
-    dispatcher = create_dispatcher(session_factory=create_session_factory(engine))
-
-    logger.info("Starting long polling (environment=%s)", settings.environment)
-    try:
+    async with AsyncExitStack() as resources:
+        resources.push_async_callback(engine.dispose)
+        matcher: ItemMatcher | None = None
+        if settings.gemini_api_key is not None:
+            http = await resources.enter_async_context(
+                aiohttp.ClientSession(
+                    timeout=BOT_GEMINI_TIMEOUT, headers={"User-Agent": USER_AGENT}
+                )
+            )
+            matcher = GeminiItemMatcher(
+                gemini_client(
+                    http,
+                    settings,
+                    settings.gemini_api_key,
+                    max_attempts=BOT_GEMINI_ATTEMPTS,
+                    max_retry_delay=BOT_GEMINI_MAX_RETRY_DELAY,
+                )
+            )
+        dispatcher = create_dispatcher(
+            session_factory=create_session_factory(engine), item_matcher=matcher
+        )
+        logger.info(
+            "Starting long polling (environment=%s, deal search %s)",
+            settings.environment,
+            "on" if matcher else "off",
+        )
         # When polling stops, aiogram waits for updates still being handled (they may report
         # changes), runs the shutdown hooks (they deliver pending digests), then closes the
         # bot's HTTP session.
         await dispatcher.start_polling(bot, tasks_shutdown_timeout=SHUTDOWN_GRACE_SECONDS)
-    finally:
-        await engine.dispose()
+
+
+def gemini_client(
+    http: aiohttp.ClientSession,
+    settings: Settings,
+    api_key: SecretStr,
+    *,
+    max_attempts: int = MAX_ATTEMPTS,
+    max_retry_delay: float = MAX_RETRY_DELAY_SECONDS,
+) -> GeminiClient:
+    return GeminiClient(
+        http,
+        api_key=api_key.get_secret_value(),
+        model=settings.gemini_model,
+        min_interval=settings.gemini_min_interval_seconds,
+        max_attempts=max_attempts,
+        max_retry_delay=max_retry_delay,
+    )
 
 
 async def run_deals(settings: Settings, stores: Sequence[Store] = tuple(Store)) -> int:
-    """Import new store leaflets once. Returns the exit status: 1 if anything failed."""
+    """Import new store leaflets once, then match the lists that are due with offers.
+
+    Returns the exit status: 1 if anything failed.
+    """
     if settings.gemini_api_key is None:
         # Deal search is optional: a server without a key is configured, not broken.
         logger.info("Deal search is off: GEMINI_API_KEY is not set")
@@ -80,20 +143,28 @@ async def run_deals(settings: Settings, stores: Sequence[Store] = tuple(Store)) 
         async with aiohttp.ClientSession(
             timeout=DEALS_HTTP_TIMEOUT, headers={"User-Agent": USER_AGENT}
         ) as http:
-            gemini = GeminiClient(
-                http,
-                api_key=settings.gemini_api_key.get_secret_value(),
-                model=settings.gemini_model,
-                min_interval=settings.gemini_min_interval_seconds,
-            )
+            gemini = gemini_client(http, settings, settings.gemini_api_key)
             async with create_session_factory(engine)() as session:
-                service = LeafletImportService(
-                    SqlAlchemyDealRepository(session),
-                    SqlAlchemyUnitOfWork(session),
+                deals = SqlAlchemyDealRepository(session)
+                uow = SqlAlchemyUnitOfWork(session)
+                importer = LeafletImportService(
+                    deals,
+                    uow,
                     source=GazetkowoSource(http),
                     extractor=GeminiOfferExtractor(gemini),
                 )
-                report = await service.import_leaflets(stores)
+                report = await importer.import_leaflets(stores)
+                matching = None
+                if not report.quota_exhausted:
+                    matcher = DealService(
+                        SqlAlchemyChecklistRepository(session),
+                        SqlAlchemyItemRepository(session),
+                        deals,
+                        SqlAlchemyUserRepository(session),
+                        uow,
+                        matcher=GeminiItemMatcher(gemini),
+                    )
+                    matching = await matcher.match_lists()
     finally:
         await engine.dispose()
 
@@ -106,7 +177,16 @@ async def run_deals(settings: Settings, stores: Sequence[Store] = tuple(Store)) 
         report.deleted,
         "; stopped at Gemini's daily quota" if report.quota_exhausted else "",
     )
-    return 1 if report.failures else 0
+    if matching is None:
+        return 1 if report.failures else 0
+    for failure in matching.failures:
+        logger.error("Matching failed: %s", failure)
+    logger.info(
+        "Matched %d lists with offers%s",
+        matching.matched,
+        "; stopped at Gemini's daily quota" if matching.quota_exhausted else "",
+    )
+    return 1 if report.failures or matching.failures else 0
 
 
 @dataclass(frozen=True, slots=True)

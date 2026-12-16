@@ -1,16 +1,25 @@
 """SQLAlchemy implementation of ``DealRepository``."""
 
-from collections.abc import Sequence
-from datetime import date
+from collections import defaultdict
+from collections.abc import Collection, Mapping, Sequence
+from datetime import date, datetime
 from typing import Any, cast
 from uuid import UUID
 
-from sqlalchemy import CursorResult, delete, exists, select
+from sqlalchemy import ColumnElement, CursorResult, and_, delete, exists, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from checklist_bot.domain.entities import Leaflet, Offer
+from checklist_bot.domain.entities.deals import cheapest_first
 from checklist_bot.domain.enums import Store
-from checklist_bot.infrastructure.persistence.models import LeafletModel, OfferModel
+from checklist_bot.infrastructure.persistence.models import (
+    ChecklistModel,
+    ItemDealModel,
+    LeafletModel,
+    ListDealStoreModel,
+    ListItemModel,
+    OfferModel,
+)
 
 
 class SqlAlchemyDealRepository:
@@ -40,11 +49,13 @@ class SqlAlchemyDealRepository:
                     valid_from=leaflet.valid_from,
                     valid_until=leaflet.valid_until,
                     imported_at=leaflet.imported_at,
+                    updated_at=leaflet.updated_at,
                     pages_read=leaflet.pages_read,
                     finished=leaflet.finished,
                 )
             )
         else:
+            model.updated_at = leaflet.updated_at
             model.pages_read = leaflet.pages_read
             model.finished = leaflet.finished
         # Flushed first: the offers reference the leaflet.
@@ -77,6 +88,98 @@ class SqlAlchemyDealRepository:
         )
         return cast(CursorResult[Any], result).rowcount
 
+    async def current_offers(self, stores: Collection[Store], *, today: date) -> list[Offer]:
+        rows = await self._session.scalars(
+            select(OfferModel)
+            .where(OfferModel.store.in_(stores), OfferModel.valid_until >= today)
+            .order_by(OfferModel.store, OfferModel.product, OfferModel.id)
+        )
+        return [_offer(row) for row in rows]
+
+    async def matched_offers(self, list_id: UUID, *, today: date) -> dict[UUID, list[Offer]]:
+        rows = await self._session.execute(
+            select(ItemDealModel.item_id, OfferModel)
+            .join(OfferModel, OfferModel.id == ItemDealModel.offer_id)
+            .join(ListItemModel, ListItemModel.id == ItemDealModel.item_id)
+            .where(ListItemModel.list_id == list_id, OfferModel.valid_until >= today)
+        )
+        by_item: dict[UUID, list[Offer]] = defaultdict(list)
+        for item_id, offer in rows:
+            by_item[item_id].append(_offer(offer))
+        return {item_id: cheapest_first(offers) for item_id, offers in by_item.items()}
+
+    async def replace_matches(
+        self, list_id: UUID, matches: Mapping[UUID, Sequence[UUID]], *, matched_at: datetime
+    ) -> None:
+        await self._delete_matches(list_id)
+        offer_ids = {offer_id for found in matches.values() for offer_id in found}
+        item_ids = set(
+            await self._session.scalars(
+                select(ListItemModel.id).where(
+                    ListItemModel.list_id == list_id, ListItemModel.id.in_(matches)
+                )
+            )
+        )
+        existing_offers = set(
+            await self._session.scalars(select(OfferModel.id).where(OfferModel.id.in_(offer_ids)))
+        )
+        self._session.add_all(
+            ItemDealModel(item_id=item_id, offer_id=offer_id)
+            for item_id, found in matches.items()
+            if item_id in item_ids
+            for offer_id in dict.fromkeys(found)
+            if offer_id in existing_offers
+        )
+        await self._set_matched_at(list_id, matched_at)
+        await self._session.flush()
+
+    async def forget_matches(self, list_id: UUID) -> None:
+        await self._delete_matches(list_id)
+        await self._set_matched_at(list_id, None)
+
+    async def needs_matching(self, list_id: UUID) -> bool:
+        due = await self._session.scalar(
+            select(_needs_matching()).where(ChecklistModel.id == list_id)
+        )
+        return bool(due)
+
+    async def lists_needing_matching(self) -> list[UUID]:
+        rows = await self._session.scalars(
+            select(ChecklistModel.id).where(_needs_matching()).order_by(ChecklistModel.id)
+        )
+        return list(rows)
+
+    async def _delete_matches(self, list_id: UUID) -> None:
+        list_items = select(ListItemModel.id).where(ListItemModel.list_id == list_id)
+        await self._session.execute(
+            delete(ItemDealModel).where(ItemDealModel.item_id.in_(list_items))
+        )
+
+    async def _set_matched_at(self, list_id: UUID, matched_at: datetime | None) -> None:
+        await self._session.execute(
+            update(ChecklistModel)
+            .where(ChecklistModel.id == list_id)
+            .values(deals_matched_at=matched_at)
+        )
+
+
+def _needs_matching() -> ColumnElement[bool]:
+    """For a row of ``lists``: it watches stores, and was never matched since they were
+    chosen, or an open item or one of its stores' leaflets changed after it was."""
+    matched_at = ChecklistModel.deals_matched_at
+    watched = ListDealStoreModel.list_id == ChecklistModel.id
+    item_changed = exists().where(
+        ListItemModel.list_id == ChecklistModel.id,
+        ListItemModel.is_completed.is_(False),
+        ListItemModel.updated_at > matched_at,
+    )
+    offers_changed = exists().where(
+        watched,
+        LeafletModel.store == ListDealStoreModel.store,
+        LeafletModel.updated_at > matched_at,
+    )
+    return and_(exists().where(watched), or_(matched_at.is_(None), item_changed, offers_changed))
+
 
 def _leaflet(row: LeafletModel) -> Leaflet:
     return Leaflet(
@@ -88,6 +191,7 @@ def _leaflet(row: LeafletModel) -> Leaflet:
         valid_from=row.valid_from,
         valid_until=row.valid_until,
         imported_at=row.imported_at,
+        updated_at=row.updated_at,
         pages_read=row.pages_read,
         finished=row.finished,
     )
