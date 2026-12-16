@@ -22,6 +22,7 @@ from aiohttp.test_utils import TestServer
 from checklist_bot.application.interfaces.deals import (
     ExtractionError,
     LeafletRef,
+    ModelBusyError,
     PageImage,
     QuotaExhaustedError,
 )
@@ -170,10 +171,12 @@ async def test_a_used_up_daily_quota_is_not_retried(client: GeminiClient, api: F
     assert len(api.requests) == 1
 
 
-async def test_it_gives_up_after_the_last_attempt(client: GeminiClient, api: FakeApi) -> None:
+async def test_overloaded_through_every_attempt_it_says_gemini_is_busy(
+    client: GeminiClient, api: FakeApi
+) -> None:
     api.replies = [(503, HIGH_DEMAND)] * MAX_ATTEMPTS
 
-    with pytest.raises(ExtractionError, match="503"):
+    with pytest.raises(ModelBusyError, match="503"):
         await client.generate([{"text": "hi"}], OFFERS_SCHEMA)
 
     assert len(api.requests) == MAX_ATTEMPTS
@@ -193,6 +196,7 @@ async def test_a_refused_request_is_reported_without_the_key(
         await client.generate([{"text": "hi"}], OFFERS_SCHEMA)
 
     assert str(error.value) == "Gemini answered HTTP 400 INVALID_ARGUMENT: API key not valid."
+    assert not isinstance(error.value, ModelBusyError)  # ours to fix: an alert is due
     assert API_KEY not in str(error.value)
     assert len(api.requests) == 1
 
@@ -295,7 +299,7 @@ async def test_the_bot_gives_up_rather_than_wait_long_to_try_again(api: FakeApi)
             api_root=str(server.make_url("/models")),
             sleep=api.sleep,
         )
-        with pytest.raises(ExtractionError, match="429"):
+        with pytest.raises(ModelBusyError, match="429"):
             await impatient.generate([{"text": "hi"}], OFFERS_SCHEMA)
 
     assert (len(api.requests), api.waits) == (1, [])

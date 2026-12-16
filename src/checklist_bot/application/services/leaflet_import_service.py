@@ -18,6 +18,7 @@ from checklist_bot.application.interfaces.deals import (
     ExtractionError,
     LeafletRef,
     LeafletSource,
+    ModelBusyError,
     OfferDraft,
     OfferExtractor,
     QuotaExhaustedError,
@@ -47,6 +48,8 @@ class ImportReport:
     # Leaflets finished in this run, with their offer counts.
     imported: list[tuple[LeafletRef, int]] = field(default_factory=list)
     failures: list[str] = field(default_factory=list)
+    # Leaflets left for the next run because the model was too busy: not failures.
+    postponed: list[str] = field(default_factory=list)
     quota_exhausted: bool = False
     deleted: int = 0
 
@@ -70,9 +73,10 @@ class LeafletImportService:
     async def import_leaflets(self, stores: Iterable[Store] = tuple(Store)) -> ImportReport:
         """Import the stores' new current and upcoming leaflets, then drop ended ones.
 
-        A store or leaflet that fails is reported and skipped; the others go on. Once the
-        model's daily quota is used up, nothing more is read today. Either way, the pages
-        read are kept, and the next run reads the rest.
+        A store or leaflet that fails is reported and skipped; the others go on. A leaflet
+        the model is too busy for is skipped too, but is no failure. Once the model's daily
+        quota is used up, nothing more is read today. Either way, the pages read are kept,
+        and the next run reads the rest.
         """
         today = store_date(self._clock())
         report = ImportReport()
@@ -98,6 +102,12 @@ class LeafletImportService:
                         ref.title,
                     )
                     break
+                except ModelBusyError as error:
+                    report.postponed.append(f"{store.value} {ref.title!r}")
+                    logger.warning(
+                        "Gemini is too busy for %r; it waits for the next run: %s", ref.title, error
+                    )
+                    continue
                 except (DealSourceError, ExtractionError, InvalidLeafletDataError) as error:
                     report.failures.append(f"{store.value} {ref.title!r}: {error}")
                     continue

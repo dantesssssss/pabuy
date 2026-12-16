@@ -7,7 +7,8 @@ Description=Import store leaflets for the checklist bot's deal search
 Documentation=file:/opt/checklist-bot/docs/DEPLOYMENT.md
 Wants=network-online.target
 After=network-online.target
-# Tell the admin on Telegram when the import fails: gazetkowo.pl or Gemini changed or is down.
+# Tell the admin on Telegram when the import fails: gazetkowo.pl or Gemini changed or is
+# unreachable. Gemini being overloaded, or its daily quota used up, is no failure.
 OnFailure=checklist-bot-alert@%n.service
 
 [Service]

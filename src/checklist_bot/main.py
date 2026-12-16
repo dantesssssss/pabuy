@@ -135,7 +135,9 @@ async def run_deals(settings: Settings, stores: Sequence[Store] = tuple(Store)) 
     """Import new store leaflets once, match the lists that are due with offers, and tell
     their members about new deals.
 
-    Returns the exit status: 1 if the import or matching failed. Messages are best effort.
+    Returns the exit status: 1 if the import or matching failed, which alerts the admin.
+    Gemini's used-up daily quota or its being too busy is no failure: the rest waits for the
+    next run. Messages are best effort.
     """
     if settings.gemini_api_key is None:
         # Deal search is optional: a server without a key is configured, not broken.
@@ -184,10 +186,13 @@ async def run_deals(settings: Settings, stores: Sequence[Store] = tuple(Store)) 
     for failure in report.failures:
         logger.error("Leaflet import failed: %s", failure)
     logger.info(
-        "Imported %d leaflets with %d offers, deleted %d ended ones%s",
+        "Imported %d leaflets with %d offers, deleted %d ended ones%s%s",
         len(report.imported),
         sum(count for _, count in report.imported),
         report.deleted,
+        f"; {len(report.postponed)} wait for the next run, as Gemini was too busy"
+        if report.postponed
+        else "",
         "; stopped at Gemini's daily quota" if report.quota_exhausted else "",
     )
     if matching is None:
@@ -195,8 +200,11 @@ async def run_deals(settings: Settings, stores: Sequence[Store] = tuple(Store)) 
     for failure in matching.failures:
         logger.error("Matching failed: %s", failure)
     logger.info(
-        "Matched %d lists with offers%s",
+        "Matched %d lists with offers%s%s",
         matching.matched,
+        f"; {matching.postponed} wait for a later run, as Gemini was too busy"
+        if matching.postponed
+        else "",
         "; stopped at Gemini's daily quota" if matching.quota_exhausted else "",
     )
     return 1 if report.failures or matching.failures else 0
