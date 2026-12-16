@@ -9,6 +9,7 @@ from checklist_bot.application.interfaces.deals import (
     DealSourceError,
     ExtractionError,
     LeafletRef,
+    ModelBusyError,
     OfferDraft,
     PageImage,
     PageRef,
@@ -385,6 +386,31 @@ async def test_a_leaflet_that_fails_part_way_keeps_what_was_read(
 
     assert extractor.requests[-1] == ("a", [5, 6, 7, 8])
     assert deals.leaflet("a").finished
+
+
+async def test_a_leaflet_gemini_is_too_busy_for_waits_without_failing(
+    service: LeafletImportService,
+    source: FakeSource,
+    extractor: FakeExtractor,
+    deals: FakeDealRepository,
+) -> None:
+    source.listed[Store.LIDL] = [ref("busy"), ref("next")]
+    source.page_counts["busy"] = 8
+    extractor.offers[("busy", 1)] = [draft(1)]
+    extractor.failures_once[("busy", 5)] = ModelBusyError("Gemini answered HTTP 503")
+
+    report = await service.import_leaflets()
+
+    assert report.failures == []
+    assert report.postponed == ["LIDL 'Leaflet busy'"]
+    assert [r.source_id for r, _ in report.imported] == ["next"]
+    assert deals.leaflet("busy").pages_read == 4
+
+    again = await service.import_leaflets()
+
+    assert extractor.requests[-1] == ("busy", [5, 6, 7, 8])
+    assert again.postponed == []
+    assert deals.leaflet("busy").finished
 
 
 async def test_a_non_food_leaflet_cut_short_is_given_up_after_the_same_pages(

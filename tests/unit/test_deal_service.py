@@ -6,7 +6,11 @@ from uuid import UUID, uuid4
 
 import pytest
 
-from checklist_bot.application.interfaces.deals import ExtractionError, QuotaExhaustedError
+from checklist_bot.application.interfaces.deals import (
+    ExtractionError,
+    ModelBusyError,
+    QuotaExhaustedError,
+)
 from checklist_bot.application.services.checklist_service import ChecklistService
 from checklist_bot.application.services.deal_service import (
     MAX_MATCHES_PER_ITEM,
@@ -381,6 +385,21 @@ async def test_the_daily_job_reports_a_failed_list_and_stops_at_the_quota(h: Har
     assert stopped.quota_exhausted
     assert stopped.failures == []
     assert len(h.matcher.calls) == 3
+
+
+async def test_a_list_gemini_is_too_busy_for_stays_due_without_failing(h: Harness) -> None:
+    anna = h.user(1, "Anna")
+    list_id = await h.new_list(anna, "Mleko")
+    await h.service.set_store(actor=anna, list_id=list_id, store=Store.LIDL, watch=True)
+    await h.offer("Mleko 1 l")
+    h.matcher.failure = ModelBusyError("Gemini answered HTTP 503")
+
+    busy = await h.service.match_lists()
+
+    assert (busy.matched, busy.postponed, busy.failures) == (0, 1, [])
+    assert await h.deals.lists_needing_matching() == [list_id]
+    h.matcher.failure = None
+    assert (await h.service.match_lists()).matched == 1
 
 
 async def test_the_list_marks_items_with_the_cheapest_offer_running_today(h: Harness) -> None:

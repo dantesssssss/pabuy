@@ -246,7 +246,7 @@ the commit time. Every item change takes the same lock before taking its timesta
 change the read missed is stamped later and matched next time. Leaflets are not saved
 under list locks: offers saved in the very milliseconds of a read can be missed until the
 import's next batch (it saves every four pages) or the list's next change. Accepted, as the
-import runs at 06:00 and a miss only delays a deal.
+import runs once a morning and a miss only delays a deal.
 
 **New deals** (`DealRepository.new_deals`): the list's matches with offers that have not
 ended and were saved after their store's `notified_at` for the list. The morning job tells

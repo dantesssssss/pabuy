@@ -25,6 +25,7 @@ import aiohttp
 from checklist_bot.application.interfaces.deals import (
     ExtractionError,
     LeafletRef,
+    ModelBusyError,
     OfferDraft,
     PageImage,
     QuotaExhaustedError,
@@ -196,12 +197,11 @@ class GeminiClient:
             if status == 429 and is_daily_quota(data):
                 raise QuotaExhaustedError(describe_error(status, data, secret=self._api_key))
             delay = retry_delay(data) or backoff(attempt)
-            if (
-                status not in RETRYABLE_STATUSES
-                or attempt == self._max_attempts
-                or delay > self._max_retry_delay
-            ):
+            if status not in RETRYABLE_STATUSES:
                 raise ExtractionError(describe_error(status, data, secret=self._api_key))
+            if attempt == self._max_attempts or delay > self._max_retry_delay:
+                # Google's own passing trouble ("high demand"), not ours.
+                raise ModelBusyError(describe_error(status, data, secret=self._api_key))
             logger.info("Gemini answered HTTP %d; trying again in %.0f s", status, delay)
             await self._sleep(delay)
         raise AssertionError("unreachable")  # pragma: no cover

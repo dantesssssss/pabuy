@@ -27,6 +27,11 @@ class QuotaExhaustedError(ExtractionError):
     """The AI provider's quota for today is used up. Trying again today is pointless."""
 
 
+class ModelBusyError(ExtractionError):
+    """The AI provider answered that it is overloaded, or too busy for us this minute, through
+    every retry. That passes on its own: the work waits for the next run, not for an admin."""
+
+
 @dataclass(frozen=True, slots=True, kw_only=True)
 class LeafletRef:
     """A leaflet as the source lists it: enough to decide whether to import it."""

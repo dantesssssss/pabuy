@@ -1,12 +1,15 @@
 # Import store leaflets for deal search every morning. See docs/DEPLOYMENT.md.
 # Daily, not weekly: Lidl and Biedronka publish new leaflets twice a week, and leaflets already
 # imported are skipped, so a day without new ones costs a few page loads.
+# At 09:30: Gemini's free daily quota starts again at midnight Pacific time, 09:00 in Poland
+# (08:00 in the weeks of March and October when only one of them has changed clocks), so the
+# run gets a whole day's quota. Earlier, it would share the day that began the morning before.
 
 [Unit]
 Description=Daily leaflet import for the checklist bot's deal search
 
 [Timer]
-OnCalendar=*-*-* 06:00:00 Europe/Warsaw
+OnCalendar=*-*-* 09:30:00 Europe/Warsaw
 RandomizedDelaySec=10min
 # A run missed while the VM was off runs when it is back.
 Persistent=true

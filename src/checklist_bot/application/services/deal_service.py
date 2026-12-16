@@ -17,6 +17,7 @@ from checklist_bot.application.interfaces.clock import Clock, utc_now
 from checklist_bot.application.interfaces.deals import (
     ExtractionError,
     ItemMatcher,
+    ModelBusyError,
     QuotaExhaustedError,
 )
 from checklist_bot.application.interfaces.repositories import (
@@ -70,6 +71,8 @@ class MatchBudget:
 class MatchReport:
     matched: int = 0
     failures: list[str] = field(default_factory=list)
+    # Lists left due because the model was too busy: matched on a later run or tap.
+    postponed: int = 0
     quota_exhausted: bool = False
 
 
@@ -164,6 +167,10 @@ class DealService:
             except QuotaExhaustedError:
                 report.quota_exhausted = True
                 break
+            except ModelBusyError as error:
+                report.postponed += 1
+                logger.warning("Gemini is too busy for list %s; it stays due: %s", list_id, error)
+                continue
             except ExtractionError as error:
                 report.failures.append(f"list {list_id}: {error}")
                 continue
