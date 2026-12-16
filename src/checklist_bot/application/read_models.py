@@ -72,6 +72,17 @@ class DealsView:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class DealNotice:
+    """New deals for a list's open items, for one message to each of its members."""
+
+    checklist: Checklist
+    # The items with new deals, in list order, each with its new offers, cheapest first.
+    deals: list[tuple[ListItem, list[Offer]]]
+    today: date  # in Poland, where the offers' dates are
+    notify: list[User]  # every member
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class MemberEntry:
     user: User
     role: MemberRole

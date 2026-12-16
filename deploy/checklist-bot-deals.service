@@ -16,7 +16,7 @@ User=checklist-bot
 Group=checklist-bot
 WorkingDirectory=/opt/checklist-bot
 # DATABASE_URL and GEMINI_*; without GEMINI_API_KEY the run does nothing and succeeds.
-# BOT_TOKEN too: the settings require it, and new-deal messages will need it.
+# BOT_TOKEN too: the job messages list members about new deals through the bot.
 EnvironmentFile=/etc/checklist-bot/env
 StateDirectory=checklist-bot
 StateDirectoryMode=0700

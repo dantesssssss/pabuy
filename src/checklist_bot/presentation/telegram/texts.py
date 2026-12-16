@@ -9,6 +9,7 @@ from aiogram import html
 from checklist_bot.application.read_models import (
     ChecklistSummary,
     ChecklistView,
+    DealNotice,
     DealsView,
     InvitationPreview,
     MembersView,
@@ -247,8 +248,9 @@ def deal_mark(offer: Offer) -> str:
 def stores_text(checklist: Checklist) -> str:
     return (
         f"🏷 <b>Deal search</b> for {TYPE_ICONS[checklist.list_type]} {_list(checklist)}\n"
-        "Pick the stores you shop at. Every morning their new leaflets are read, and items on "
-        "offer get a 🏷 with the price.\n\n"
+        "Pick the stores you shop at. Every morning their new leaflets are read, items on "
+        "offer get a 🏷 with the price, and the list's members get a message about new "
+        "deals.\n\n"
         "<i>To find the offers, the names of this list's items are sent to Google Gemini.</i>"
     )
 
@@ -303,6 +305,27 @@ def deals_text(view: DealsView) -> str:
             f"<i>No deals for {names}" + (f" and {more} more" if more > 0 else "") + ".</i>"
         )
     return "\n".join(lines) + "\n\n" + "\n\n".join(body)
+
+
+# Items named in a new-deals message; the rest are counted.
+MAX_NOTICE_ITEMS = 10
+
+
+def new_deals_text(notice: DealNotice) -> str:
+    """One line per item with new deals: its cheapest new offer, and how many more."""
+    checklist = notice.checklist
+    head = f"🏷 New deals for {TYPE_ICONS[checklist.list_type]} {_list(checklist)}\n"
+    lines: list[str] = []
+    length = len(head)
+    for shown, (item, offers) in enumerate(notice.deals):
+        more = f" (and {len(offers) - 1} more)" if len(offers) > 1 else ""
+        line = f"<b>{_title(item.title)}</b> · {_offer_line(offers[0], notice.today)}{more}"
+        if shown == MAX_NOTICE_ITEMS or length + len(line) > MAX_DEALS_TEXT:
+            lines.append(f"…and new deals for {len(notice.deals) - shown} more items.")
+            break
+        lines.append(line)
+        length += len(line) + 1
+    return head + "\n".join(lines)
 
 
 def _deals_section(item: ListItem, offers: Sequence[Offer], today: date) -> str:

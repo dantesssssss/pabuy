@@ -7,6 +7,7 @@
 | `invitations` | **Implemented**: entity `invitation.py`, model `models/invitation.py`, repository `repositories/invitation_repository.py`, migration `create invitations` |
 | `leaflets`, `offers` | **Implemented**: entities `deals.py`, model `models/deals.py`, repository `repositories/deal_repository.py`, migration `create leaflets and offers` |
 | `list_deal_stores`, `item_deals` | **Implemented**: `Checklist.deal_stores`, models `models/deals.py`, repositories `checklist_repository.py` (stores) and `deal_repository.py` (matches), migration `add deal search to lists` |
+| `offers.imported_at`, `list_deal_stores.notified_at` | **Implemented**: new-deal messages, `deal_repository.py`, migration `tell members about new deals` |
 
 Infrastructure: the async engine (`infrastructure/persistence/database.py`), the declarative
 `Base` with a naming convention (`models/base.py`), the `UtcDateTime` column type
@@ -203,6 +204,7 @@ never floats.
 | `valid_from` | DATE | NOT NULL |
 | `valid_until` | DATE | NOT NULL; CHECK `valid_from <= valid_until` (`ck_offers_valid_range`) |
 | `page` | INTEGER | NOT NULL; the leaflet page it is printed on, from 1 |
+| `imported_at` | DATETIME (UTC) | NOT NULL; when it was saved: its leaflet's `updated_at` in that batch. Offers saved before the column existed have their leaflet's `imported_at`. |
 
 - An offer's dates default to its leaflet's. Dates the model read that end before they
   start, or lie more than 31 days outside the leaflet's, are replaced by the leaflet's
@@ -213,13 +215,14 @@ never floats.
 ### Deal stores (`list_deal_stores`)
 
 The stores a shopping list looks for deals at (`Checklist.deal_stores`). No rows: deal
-search is off. Saved with the list by `ChecklistRepository.update`, which replaces the
-list's rows.
+search is off. Saved with the list by `ChecklistRepository.update`, which deletes the rows of
+stores dropped and adds those of stores chosen, so a kept store keeps its `notified_at`.
 
 | Column | Type | Constraints |
 |--------|------|-------------|
 | `list_id` | UUID | FK → `lists.id` ON DELETE CASCADE |
 | `store` | VARCHAR(16) | CHECK as above (`ck_list_deal_stores_store`) |
+| `notified_at` | DATETIME (UTC) | NULL. The list's members were told about deals in this store's offers saved up to then: set when the store is chosen and by every morning's messages. |
 
 Primary key (`list_id`, `store`) (`pk_list_deal_stores`).
 
@@ -236,14 +239,24 @@ Which offers Gemini matched with which open items, replaced whole for a list at 
 Primary key (`item_id`, `offer_id`) (`pk_item_deals`).
 
 **When a list is matched again** (`DealRepository.needs_matching`): it watches a store,
-and `deals_matched_at` is NULL, or an open item's `updated_at` is later (added, unticked or
-renamed since), or a leaflet of one of its stores has an `updated_at` later. A match reads
+and `deals_matched_at` is NULL, or an open item's `updated_at` is later (added or unticked
+since), or a leaflet of one of its stores has an `updated_at` later. A match reads
 the items under the list's lock and saves `deals_matched_at` as the time it read them, not
 the commit time. Every item change takes the same lock before taking its timestamp, so a
 change the read missed is stamped later and matched next time. Leaflets are not saved
 under list locks: offers saved in the very milliseconds of a read can be missed until the
 import's next batch (it saves every four pages) or the list's next change. Accepted, as the
 import runs at 06:00 and a miss only delays a deal.
+
+**New deals** (`DealRepository.new_deals`): the list's matches with offers that have not
+ended and were saved after their store's `notified_at` for the list. The morning job tells
+the members of every list that watches stores and is matched (not due, as above), then
+sets `notified_at` of all its stores to the time it started telling, deals or not. A list
+still due, because Gemini failed or its quota ran out, keeps its times and is told on a
+later run, so offers are announced late rather than never. Choosing a store sets only that
+store's time, so news of the others not told yet stays news. Each item keeps its 8 cheapest
+matches running today and its 8 cheapest starting later, so next week's cheaper offer is
+kept, and announced, however many run now.
 
 ## 3. Relationships
 

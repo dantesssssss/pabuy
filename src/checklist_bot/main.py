@@ -1,8 +1,9 @@
 """Entry point and composition root: wires configuration, persistence and Telegram together.
 
 ``checklist-bot`` runs the bot. ``checklist-bot deals`` imports this week's store leaflets
-once, matches the shopping lists that watch stores with their offers, and exits;
-checklist-bot-deals.timer runs it every morning on the server.
+once, matches the shopping lists that watch stores with their offers, messages their
+members about new deals, and exits; checklist-bot-deals.timer runs it every morning on the
+server.
 """
 
 import argparse
@@ -46,6 +47,7 @@ from checklist_bot.infrastructure.persistence.repositories.user_repository impor
 )
 from checklist_bot.infrastructure.persistence.unit_of_work import SqlAlchemyUnitOfWork
 from checklist_bot.presentation.telegram.bot import create_bot
+from checklist_bot.presentation.telegram.deal_notices import send_deal_notices
 from checklist_bot.presentation.telegram.dispatcher import (
     SHUTDOWN_GRACE_SECONDS,
     create_dispatcher,
@@ -130,9 +132,10 @@ def gemini_client(
 
 
 async def run_deals(settings: Settings, stores: Sequence[Store] = tuple(Store)) -> int:
-    """Import new store leaflets once, then match the lists that are due with offers.
+    """Import new store leaflets once, match the lists that are due with offers, and tell
+    their members about new deals.
 
-    Returns the exit status: 1 if anything failed.
+    Returns the exit status: 1 if the import or matching failed. Messages are best effort.
     """
     if settings.gemini_api_key is None:
         # Deal search is optional: a server without a key is configured, not broken.
@@ -154,19 +157,29 @@ async def run_deals(settings: Settings, stores: Sequence[Store] = tuple(Store)) 
                     extractor=GeminiOfferExtractor(gemini),
                 )
                 report = await importer.import_leaflets(stores)
+                deal_service = DealService(
+                    SqlAlchemyChecklistRepository(session),
+                    SqlAlchemyItemRepository(session),
+                    deals,
+                    SqlAlchemyUserRepository(session),
+                    uow,
+                    matcher=GeminiItemMatcher(gemini),
+                )
                 matching = None
                 if not report.quota_exhausted:
-                    matcher = DealService(
-                        SqlAlchemyChecklistRepository(session),
-                        SqlAlchemyItemRepository(session),
-                        deals,
-                        SqlAlchemyUserRepository(session),
-                        uow,
-                        matcher=GeminiItemMatcher(gemini),
-                    )
-                    matching = await matcher.match_lists()
+                    matching = await deal_service.match_lists()
+                # Lists left unmatched (quota, failure) are told on a later run.
+                notices = await deal_service.new_deal_notices()
     finally:
         await engine.dispose()
+
+    # After the database is closed: Telegram is never called inside a transaction.
+    bot = create_bot(settings.bot_token)
+    try:
+        messages = await send_deal_notices(bot, notices)
+    finally:
+        await bot.session.close()
+    logger.info("Told members of %d lists about new deals (%d messages)", len(notices), messages)
 
     for failure in report.failures:
         logger.error("Leaflet import failed: %s", failure)

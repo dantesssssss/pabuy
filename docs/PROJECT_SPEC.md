@@ -130,7 +130,11 @@ decorations are left out, even when they are in the same leaflet.
   found before. Each user may have lists matched from the bot 20 times a day, to spare the
   server's free Gemini quota; the morning run is not limited.
 - **FR-23** When new leaflets bring offers for a list's open items, its members get one
-  message about them. *Planned.*
+  message about them. **Implemented**: the morning job, after matching, sends each member
+  one message per list naming each item's cheapest new offer, with a **🏷 Show deals**
+  button. Only offers saved since the members were last told count, so nothing is
+  announced twice, and offers already there when a store was chosen are not announced.
+  There is no way to turn the messages off yet, short of turning deal search off.
 - **FR-24** Without a Gemini API key on the server, deal search is off and the bot shows
   nothing about it. **Implemented.**
 
@@ -150,6 +154,7 @@ decorations are left out, even when they are in the same leaflet.
 | UC-10 | Delete a list | Owner | **✏️ Edit** → **🗑 Delete list**, then confirms. The bot deletes the list for everyone. **Implemented.** |
 | UC-11 | Manage members | Owner | **👥 Members**, then **❌ Remove** and confirm. The removed member is told. Editors see **🚪 Leave list** instead. **Implemented.** |
 | UC-12 | Find deals | Member | On a shopping list, **🏷 Find deals**, then ticks stores. Items on offer get a 🏷 with the price; **🏷 Deals** lists the offers. **Implemented.** |
+| UC-13 | Hear of new deals | Member | A morning's new leaflets have offers for open items: every member gets "🏷 New deals for 🛒 Groceries" and can tap **🏷 Show deals**. **Implemented.** |
 
 ### Telegram constraint that shapes UC-7, UC-8 and UC-9
 

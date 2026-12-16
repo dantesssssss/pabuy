@@ -218,3 +218,66 @@ async def test_matches_go_with_their_item_and_with_an_ended_leaflet(
 
         await SqlAlchemyItemRepository(session).delete(butter.id)
         assert await count(session, ItemDealModel) == 0
+
+
+async def test_news_is_the_matched_offers_saved_since_members_were_told(
+    session_factory: SessionFactory,
+) -> None:
+    async with session_factory() as session, session.begin():
+        groceries, [milk] = await shopping_list(session, "Mleko")
+        [old] = await leaflet_with(session, ("Mleko stare", 249), now=NOW - timedelta(days=1))
+        [new] = await leaflet_with(
+            session, ("Mleko nowe", 279), valid_until=date(2026, 12, 21), now=LATER
+        )
+        deals = SqlAlchemyDealRepository(session)
+        await deals.replace_matches(groceries.id, {milk.id: [old.id, new.id]}, matched_at=LATER)
+
+        assert await deals.new_deals(groceries.id, today=TODAY) == {}  # never told: no news
+
+        await deals.set_notified_at(groceries.id, NOW)
+        assert await deals.new_deals(groceries.id, today=TODAY) == {milk.id: [new]}
+
+        await deals.set_notified_at(groceries.id, LATER)
+        assert await deals.new_deals(groceries.id, today=TODAY) == {}
+
+
+async def test_only_lists_matched_since_their_offers_changed_are_told(
+    session_factory: SessionFactory,
+) -> None:
+    async with session_factory() as session, session.begin():
+        up_to_date, _ = await shopping_list(session, "Mleko")
+        changed, [bread] = await shopping_list(session, "Chleb")
+        never_matched, _ = await shopping_list(session, "Masło")
+        unwatched, _ = await shopping_list(session, "Kawa", stores=())
+        deals = SqlAlchemyDealRepository(session)
+        for checklist in (up_to_date, changed, unwatched):
+            await deals.replace_matches(checklist.id, {}, matched_at=NOW)
+        # Ticked and unticked after the match: an open item changed.
+        bread.set_completed(True, by=changed.owner_id, at=LATER)
+        bread.set_completed(False, by=changed.owner_id, at=LATER)
+        await SqlAlchemyItemRepository(session).update(bread)
+
+        assert await deals.lists_to_tell() == [up_to_date.id]
+        assert never_matched.id in await deals.lists_needing_matching()
+
+
+async def test_news_is_told_per_store_and_a_kept_store_keeps_its_time(
+    session_factory: SessionFactory,
+) -> None:
+    async with session_factory() as session, session.begin():
+        groceries, [milk] = await shopping_list(session, "Mleko")
+        [lidl] = await leaflet_with(session, ("Mleko Lidl", 279), now=LATER)
+        [hebe] = await leaflet_with(session, ("Mleko Hebe", 299), store=Store.HEBE, now=LATER)
+        deals = SqlAlchemyDealRepository(session)
+        checklists = SqlAlchemyChecklistRepository(session)
+        await deals.set_notified_at(groceries.id, NOW)
+
+        groceries.set_deal_stores([Store.LIDL, Store.HEBE], now=LATER)
+        await checklists.update(groceries)
+        await deals.replace_matches(groceries.id, {milk.id: [lidl.id, hebe.id]}, matched_at=LATER)
+
+        # Lidl's time was kept; Hebe was not told about yet, so it has no news.
+        assert await deals.new_deals(groceries.id, today=TODAY) == {milk.id: [lidl]}
+
+        await deals.set_notified_at(groceries.id, NOW, stores=[Store.HEBE])
+        assert await deals.new_deals(groceries.id, today=TODAY) == {milk.id: [lidl, hebe]}

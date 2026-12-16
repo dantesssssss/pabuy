@@ -26,7 +26,7 @@ from checklist_bot.application.interfaces.repositories import (
     UserRepository,
 )
 from checklist_bot.application.interfaces.unit_of_work import UnitOfWork
-from checklist_bot.application.read_models import DealsView, ListChange
+from checklist_bot.application.read_models import DealNotice, DealsView, ListChange
 from checklist_bot.application.services.access import other_members, require_membership
 from checklist_bot.domain.entities import Checklist, Offer, User
 from checklist_bot.domain.entities.deals import cheapest_first, store_date
@@ -35,7 +35,8 @@ from checklist_bot.domain.exceptions import DealsNotAvailableError
 
 logger = logging.getLogger(__name__)
 
-# Offers kept per item: "milk" can match dozens; the Deals screen shows three.
+# Offers kept per item, of those running today and of those starting later each: "milk"
+# can match dozens; the Deals screen shows three.
 MAX_MATCHES_PER_ITEM = 8
 # Matches one user may ask for from the bot per day. Every one costs Gemini requests from
 # the server's free-tier quota, which the morning import needs too; the morning run matches
@@ -169,13 +170,53 @@ class DealService:
             report.matched += 1
         return report
 
+    async def new_deal_notices(self) -> list[DealNotice]:
+        """Deals for open items in offers saved since each list's members were last told,
+        and the members to tell (the daily job, after matching). Every list told about counts
+        as told, deals or not, so no offer is announced twice; lists not matched since their
+        offers changed wait for a later run, so none is skipped either."""
+        told_at = self._clock()
+        today = store_date(told_at)
+        notices: list[DealNotice] = []
+        for list_id in await self._deals.lists_to_tell():
+            checklist = await self._checklists.get(list_id)
+            if checklist is None:
+                continue
+            new = await self._deals.new_deals(list_id, today=today)
+            await self._deals.set_notified_at(list_id, told_at)
+            items = [
+                item
+                for item in await self._items.for_list(list_id)
+                if item.id in new and not item.is_completed
+            ]
+            if not items:
+                continue
+            members = await self._checklists.members(list_id)
+            notices.append(
+                DealNotice(
+                    checklist=checklist,
+                    deals=[(item, new[item.id]) for item in items],
+                    today=today,
+                    notify=await self._users.get_many([m.user_id for m in members]),
+                )
+            )
+        await self._uow.commit()
+        return notices
+
     async def _save_stores(
         self, actor: User, checklist: Checklist, stores: Set[Store]
     ) -> ListChange:
         others: list[User] = []
-        if checklist.set_deal_stores(stores, now=self._clock()):
+        now = self._clock()
+        added = frozenset(stores) - checklist.deal_stores
+        if checklist.set_deal_stores(stores, now=now):
             await self._checklists.update(checklist)
             await self._deals.forget_matches(checklist.id)
+            if added:
+                # A new store's offers saved before now are deals members see when they look;
+                # its new-deal messages are about leaflets that come later. The other stores'
+                # news not told yet stays news.
+                await self._deals.set_notified_at(checklist.id, now, stores=added)
             others = await other_members(self._checklists, self._users, checklist.id, actor)
         # Commit even if nothing changed, to release the lock.
         await self._uow.commit()
@@ -214,14 +255,17 @@ class DealService:
 def best_matches(
     found: Mapping[UUID, Sequence[UUID]], offers: Sequence[Offer], today: date
 ) -> dict[UUID, list[UUID]]:
-    """Each item's matches worth keeping: those running today, cheapest first, then those
-    starting later, up to ``MAX_MATCHES_PER_ITEM``. So the 🏷 price on an item, the cheapest
-    offer running today, is never one of those cut."""
+    """Each item's matches worth keeping: the ``MAX_MATCHES_PER_ITEM`` cheapest running today
+    and as many of those starting later. So the 🏷 price on an item, the cheapest offer
+    running today, is never cut, and neither is a cheap one in next week's leaflet, which a
+    new-deal message can then announce."""
     by_id = {offer.id: offer for offer in offers}
     kept: dict[UUID, list[UUID]] = {}
     for item_id, offer_ids in found.items():
         matched = [by_id[i] for i in dict.fromkeys(offer_ids) if i in by_id]
         running = cheapest_first(o for o in matched if o.runs_on(today))
         later = cheapest_first(o for o in matched if not o.runs_on(today))
-        kept[item_id] = [o.id for o in [*running, *later][:MAX_MATCHES_PER_ITEM]]
+        kept[item_id] = [
+            o.id for o in [*running[:MAX_MATCHES_PER_ITEM], *later[:MAX_MATCHES_PER_ITEM]]
+        ]
     return kept

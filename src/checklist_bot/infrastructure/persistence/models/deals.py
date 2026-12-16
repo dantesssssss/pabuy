@@ -66,6 +66,9 @@ class OfferModel(Base):
     valid_from: Mapped[date] = mapped_column(Date)
     valid_until: Mapped[date] = mapped_column(Date)
     page: Mapped[int] = mapped_column(Integer)
+    # When the import saved it: its leaflet's ``updated_at`` then. New-deal messages are
+    # about offers saved since a list's members were last told.
+    imported_at: Mapped[datetime] = mapped_column(UtcDateTime)
 
 
 class ListDealStoreModel(Base):
@@ -80,6 +83,9 @@ class ListDealStoreModel(Base):
         Enum(Store, name="store", native_enum=False, create_constraint=True, length=16),
         primary_key=True,
     )
+    # The list's members were told about deals in this store's offers saved up to then. Set
+    # when the store is chosen, and by every morning's new-deal messages.
+    notified_at: Mapped[datetime | None] = mapped_column(UtcDateTime)
 
 
 class ItemDealModel(Base):

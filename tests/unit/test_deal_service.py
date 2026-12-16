@@ -418,7 +418,7 @@ async def test_without_deal_search_the_list_has_no_marks(h: Harness) -> None:
     assert view.deals == {}
 
 
-async def test_the_cheapest_offer_running_today_is_kept_however_many_match(h: Harness) -> None:
+async def test_the_cheapest_offers_running_and_starting_later_are_kept(h: Harness) -> None:
     anna = h.user(1, "Anna")
     list_id = await h.new_list(anna, "Mleko")
     for n in range(MAX_MATCHES_PER_ITEM):
@@ -433,9 +433,10 @@ async def test_the_cheapest_offer_running_today_is_kept_however_many_match(h: Ha
     view = await h.service.deals(actor=anna, list_id=list_id)
 
     [offers] = view.offers.values()
-    assert len(offers) == MAX_MATCHES_PER_ITEM
-    assert {o.product for o in offers} >= {"Mleko tanie", "Mleko drogie 0"}
-    assert "Mleko next week" not in {o.product for o in offers}  # running ones come first
+    kept = {o.product for o in offers}
+    assert len(kept) == MAX_MATCHES_PER_ITEM + 1
+    assert {"Mleko tanie", "Mleko next week"} <= kept
+    assert f"Mleko drogie {MAX_MATCHES_PER_ITEM - 1}" not in kept  # the dearest running one
     marks = (await h.lists.view(actor=anna, list_id=list_id)).deals
     assert [o.product for o in marks.values()] == ["Mleko tanie"]
 
@@ -485,3 +486,130 @@ def test_a_budget_starts_afresh_every_day() -> None:
     assert budget.take(boris, TODAY)
     assert budget.left(anna, TODAY + timedelta(days=1))
     assert budget.take(anna, TODAY + timedelta(days=1))
+
+
+# --- New-deal messages ---
+
+
+async def shared_groceries(h: Harness, *titles: str) -> tuple[User, UUID]:
+    """Anna's list with Boris as a member, watching Lidl, matched once."""
+    anna, boris = h.user(1, "Anna"), h.user(2, "Boris")
+    list_id = await h.new_list(anna, *titles)
+    await h.checklists.add_member(ListMember.editor(list_id=list_id, user_id=boris.id, now=START))
+    h.matcher.words.update({title: title for title in titles})
+    await h.service.set_store(actor=anna, list_id=list_id, store=Store.LIDL, watch=True)
+    await h.service.deals(actor=anna, list_id=list_id)
+    h.tick()
+    return anna, list_id
+
+
+async def test_members_hear_of_deals_in_leaflets_saved_since(h: Harness) -> None:
+    await h.offer("Mleko stare")  # saved before deal search was turned on
+    _, list_id = await shared_groceries(h, "Mleko", "Chleb", "Masło")
+    await h.offer("Mleko 1 l", 279)
+    await h.offer("Mleko 2 l", 449)
+    await h.offer("Masło", None)
+    await h.offer("Kawa")
+    await h.service.match_lists()
+
+    [notice] = await h.service.new_deal_notices()
+
+    assert notice.checklist.id == list_id
+    assert [(item.title, [o.product for o in offers]) for item, offers in notice.deals] == [
+        ("Mleko", ["Mleko 1 l", "Mleko 2 l"]),
+        ("Masło", ["Masło"]),
+    ]
+    assert {user.first_name for user in notice.notify} == {"Anna", "Boris"}
+    assert notice.today == TODAY
+    assert await h.service.new_deal_notices() == []  # told once
+
+
+async def test_a_list_not_matched_yet_is_told_on_a_later_run(h: Harness) -> None:
+    await shared_groceries(h, "Mleko")
+    await h.offer("Mleko 1 l")
+    h.matcher.failure = ExtractionError("Gemini answered HTTP 503")
+    await h.service.match_lists()
+
+    assert await h.service.new_deal_notices() == []
+
+    h.tick()
+    h.matcher.failure = None
+    await h.service.match_lists()
+    [notice] = await h.service.new_deal_notices()
+    assert [item.title for item, _ in notice.deals] == ["Mleko"]
+
+
+async def test_an_old_offer_found_for_a_new_item_is_no_news(h: Harness) -> None:
+    anna, list_id = await shared_groceries(h, "Mleko")
+    await h.offer("Jajka 10 szt.")
+    await h.service.match_lists()
+    assert await h.service.new_deal_notices() == []  # no new item had a deal in it
+
+    h.tick()
+    h.matcher.words["Jajka"] = "Jajka"
+    await h.lists.add_items(actor=anna, list_id=list_id, titles=["Jajka"])
+    await h.service.match_lists()
+
+    assert await h.service.new_deal_notices() == []
+    assert (await h.service.deals(actor=anna, list_id=list_id)).offers  # shown when looked at
+
+
+async def test_a_store_chosen_now_brings_news_only_from_its_next_leaflets(h: Harness) -> None:
+    anna, list_id = await shared_groceries(h, "Mleko")
+    await h.offer("Mleko Hebe", store=Store.HEBE)
+    h.tick()
+    await h.service.set_store(actor=anna, list_id=list_id, store=Store.HEBE, watch=True)
+    await h.service.match_lists()
+
+    assert await h.service.new_deal_notices() == []
+
+
+async def test_ticked_items_and_ended_offers_are_no_news(h: Harness) -> None:
+    anna, list_id = await shared_groceries(h, "Mleko", "Masło")
+    await h.offer("Mleko 1 l")
+    await h.offer("Masło stare", valid_from=date(2026, 12, 7), valid_until=date(2026, 12, 14))
+    await h.service.match_lists()
+    milk = await h.item(list_id, "Mleko")
+    await h.lists.set_item_completed(actor=anna, item_id=milk.id, completed=True)
+
+    assert await h.service.new_deal_notices() == []
+
+
+async def test_lists_without_deal_search_are_never_told(h: Harness) -> None:
+    anna = h.user(1, "Anna")
+    await h.new_list(anna, "Mleko")
+    await h.offer("Mleko 1 l")
+
+    assert await h.service.new_deal_notices() == []
+
+
+async def test_next_weeks_deal_is_news_however_many_run_now(h: Harness) -> None:
+    for n in range(MAX_MATCHES_PER_ITEM + 2):
+        await h.offer(f"Mleko {n}", 300 + n)
+    await shared_groceries(h, "Mleko")
+    await h.offer(
+        "Mleko next week", 199, valid_from=date(2026, 12, 21), valid_until=date(2026, 12, 23)
+    )
+    await h.service.match_lists()
+
+    [notice] = await h.service.new_deal_notices()
+
+    [(_, offers)] = notice.deals
+    assert [o.product for o in offers] == ["Mleko next week"]
+
+
+async def test_choosing_another_store_keeps_the_news_not_told_yet(h: Harness) -> None:
+    await h.offer("Mleko Hebe", store=Store.HEBE)
+    anna, list_id = await shared_groceries(h, "Mleko")
+    await h.offer("Mleko Lidl")
+    h.matcher.failure = ExtractionError("Gemini answered HTTP 503")
+    await h.service.match_lists()
+    assert await h.service.new_deal_notices() == []  # not matched yet
+
+    h.tick()
+    await h.service.set_store(actor=anna, list_id=list_id, store=Store.HEBE, watch=True)
+    h.matcher.failure = None
+    await h.service.match_lists()
+
+    [notice] = await h.service.new_deal_notices()
+    assert [o.product for _, offers in notice.deals for o in offers] == ["Mleko Lidl"]

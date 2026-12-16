@@ -207,7 +207,7 @@ behaviour and a **technical** scope for cross-cutting work:
 
 | Scope | Area |
 |-------|------|
-| `users`, `lists`, `items`, `invitations` | A product feature, across all layers |
+| `users`, `lists`, `items`, `invitations`, `deals` | A product feature, across all layers |
 | `bot` | Telegram wiring: dispatcher, middlewares, shared keyboards |
 | `db` | Engine, ORM base, column types, migration environment |
 | `config` | Settings and `.env` handling |
