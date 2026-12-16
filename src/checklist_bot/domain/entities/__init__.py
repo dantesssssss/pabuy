@@ -1,7 +1,7 @@
 """Domain entities as plain dataclasses.
 
-Implemented: User, Checklist, ListMember, ListItem, Invitation, and Leaflet and Offer for
-deal search; see docs/DATABASE.md.
+Implemented: User, Checklist, ListMember, ListItem, Invitation, Leaflet and Offer for deal
+search, and ThankYouPhrase; see docs/DATABASE.md.
 """
 
 from checklist_bot.domain.entities.checklist import (
@@ -14,6 +14,7 @@ from checklist_bot.domain.entities.deals import Leaflet, Offer
 from checklist_bot.domain.entities.invitation import Invitation
 from checklist_bot.domain.entities.list_item import ListItem
 from checklist_bot.domain.entities.list_member import ListMember
+from checklist_bot.domain.entities.thank_you_phrase import ThankYouPhrase
 from checklist_bot.domain.entities.user import User
 
 __all__ = [
@@ -26,5 +27,6 @@ __all__ = [
     "ListItem",
     "ListMember",
     "Offer",
+    "ThankYouPhrase",
     "User",
 ]

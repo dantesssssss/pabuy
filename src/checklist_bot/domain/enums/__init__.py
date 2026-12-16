@@ -29,4 +29,12 @@ class Store(StrEnum):
     HEBE = "HEBE"
 
 
-__all__ = ["ListType", "MemberRole", "Store"]
+class PhraseStatus(StrEnum):
+    """Where a suggested thank-you phrase stands: waiting for the admin, or decided."""
+
+    PENDING = "PENDING"
+    APPROVED = "APPROVED"
+    REJECTED = "REJECTED"
+
+
+__all__ = ["ListType", "MemberRole", "PhraseStatus", "Store"]

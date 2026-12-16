@@ -73,6 +73,28 @@ class ThanksOutOfDateError(DomainError):
     default_message = "This thank-you is out of date: tap 🙏 Thank you again."
 
 
+class InvalidPhraseError(DomainError):
+    default_message = "That thank-you is not valid."
+
+
+class TooManySuggestionsError(DomainError):
+    default_message = "You have too many suggestions waiting."
+
+
+class SuggestionsOffError(DomainError):
+    default_message = "Suggesting thank-yous is not available on this bot."
+
+
+class PhraseNotFoundError(DomainError):
+    """Raised both for missing suggestions and to anyone but the admin."""
+
+    default_message = "This suggestion no longer exists."
+
+
+class PhraseAlreadyDecidedError(DomainError):
+    default_message = "This suggestion was already decided."
+
+
 class DealsNotAvailableError(DomainError):
     default_message = "Deal search is for shopping lists."
 
@@ -95,13 +117,18 @@ __all__ = [
     "InvalidItemTitleError",
     "InvalidLeafletDataError",
     "InvalidListNameError",
+    "InvalidPhraseError",
     "InvalidThanksMessageError",
     "ItemNotFoundError",
     "ListFullError",
     "ListNotFoundError",
     "MemberNotFoundError",
     "PermissionDeniedError",
+    "PhraseAlreadyDecidedError",
+    "PhraseNotFoundError",
+    "SuggestionsOffError",
     "ThanksOutOfDateError",
     "TooManyListsError",
     "TooManyMembersError",
+    "TooManySuggestionsError",
 ]

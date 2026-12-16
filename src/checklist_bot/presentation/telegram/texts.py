@@ -13,11 +13,22 @@ from checklist_bot.application.read_models import (
     DealsView,
     InvitationPreview,
     MembersView,
+    PhraseDecision,
+    SettingsView,
+    Suggestion,
     Thanks,
 )
-from checklist_bot.domain.entities import MAX_MEMBERS_PER_LIST, Checklist, ListItem, Offer, User
+from checklist_bot.domain.entities import (
+    MAX_MEMBERS_PER_LIST,
+    Checklist,
+    ListItem,
+    Offer,
+    ThankYouPhrase,
+    User,
+)
 from checklist_bot.domain.entities.invitation import INVITATION_LIFETIME
-from checklist_bot.domain.enums import ListType, MemberRole, Store
+from checklist_bot.domain.entities.thank_you_phrase import MAX_PHRASE_LENGTH
+from checklist_bot.domain.enums import ListType, MemberRole, PhraseStatus, Store
 
 TYPE_ICONS = {ListType.TODO: "📝", ListType.SHOPPING: "🛒"}
 TYPE_LABELS = {ListType.TODO: "To-do", ListType.SHOPPING: "Shopping"}
@@ -257,6 +268,78 @@ def unreachable_alert(recipient: User) -> str:
 
 def unreachable_text(recipient: User) -> str:
     return f"Couldn't reach {_name(recipient)}: they may have blocked the bot."
+
+
+# --- Settings, and thank-you phrases users suggest ---
+
+SUGGESTION_CANCELLED = "Cancelled. Nothing was suggested."
+NO_SUGGESTIONS_WAITING = "No suggestions are waiting."
+
+
+def settings_text(view: SettingsView) -> str:
+    if not view.can_suggest:
+        return "<b>⚙️ Settings</b>\n\nThere is nothing to set yet."
+    lines = [
+        "<b>⚙️ Settings</b>",
+        "",
+        "💛 Suggest a thank-you in a language of your choice: once approved, it may be "
+        "picked when someone taps 🙏 Thank you.",
+    ]
+    if view.pending:
+        lines.append(f"📋 {_suggestions(view.pending)} waiting for you.")
+    return "\n".join(lines)
+
+
+def suggest_prompt() -> str:
+    return (
+        "💛 Send a thank-you as it should read, in any language, for example "
+        f"<i>Merci !</i> At most {MAX_PHRASE_LENGTH} characters. Send /cancel to stop."
+    )
+
+
+def suggested_text(suggestion: Suggestion) -> str:
+    """The reply to a suggestion: the admin's own is added at once."""
+    if suggestion.phrase.status is PhraseStatus.APPROVED:
+        return f"💛 Added {_phrase(suggestion.phrase)}: it may be picked from now on."
+    return f"💛 Thanks! {_phrase(suggestion.phrase)} will be added once it is approved."
+
+
+def suggestion_text(suggestion: Suggestion) -> str:
+    """To the admin, with buttons to add or reject it."""
+    return (
+        f"💡 {_name(suggestion.suggester)} suggests a thank-you:\n"
+        f"<blockquote>{html.quote(suggestion.phrase.text)}</blockquote>"
+    )
+
+
+def decision_text(decision: PhraseDecision) -> str:
+    """To the admin, in place of the suggestion they decided on."""
+    outcome = "✅ Added" if decision.phrase.status is PhraseStatus.APPROVED else "❌ Rejected"
+    text = (
+        f"{outcome}, from {_name(decision.suggester)}:\n"
+        f"<blockquote>{html.quote(decision.phrase.text)}</blockquote>"
+    )
+    if decision.pending:
+        text += f"\n\n📋 {_suggestions(decision.pending)} waiting."
+    return text
+
+
+def decided_text(phrase: ThankYouPhrase) -> str:
+    """To whoever suggested the phrase."""
+    if phrase.status is PhraseStatus.APPROVED:
+        return (
+            f"💛 Your thank-you {_phrase(phrase)} was added: it may now be picked when "
+            "someone taps 🙏 Thank you."
+        )
+    return f"Your thank-you {_phrase(phrase)} was not added."
+
+
+def _phrase(phrase: ThankYouPhrase) -> str:
+    return f"«{html.quote(phrase.text)}»"
+
+
+def _suggestions(count: int) -> str:
+    return f"{count} suggestion" if count == 1 else f"{count} suggestions"
 
 
 def deal_stores_line(stores: Collection[Store]) -> str:

@@ -203,6 +203,7 @@ class BotHarness:
         answers_fail: bool = False,
         alongside: "BotHarness | None" = None,
         item_matcher: ItemMatcher | None = None,
+        admin: TelegramUser | None = None,
     ) -> None:
         self.user = user
         self.chat = Chat(id=user.id, type="private")
@@ -222,18 +223,22 @@ class BotHarness:
         # the harness waits for them after every update, so tests see the messages at once.
         # Pass another user's harness as `alongside` to share its digests, time and deal
         # search, as all users share one dispatcher in production. Without an `item_matcher`
-        # the bot has no deal search, as on a server without a Gemini key.
+        # the bot has no deal search, as on a server without a Gemini key. Without an `admin`
+        # (ALERT_CHAT_ID), nobody can suggest thank-you phrases.
         if alongside is None:
             self.time = FakeTime()
             self.digests = ChangeDigests(clock=self.time.clock, sleep=self.time.sleep)
             self.item_matcher = item_matcher
+            self.admin = admin
         else:
             self.time, self.digests = alongside.time, alongside.digests
             self.item_matcher = item_matcher or alongside.item_matcher
+            self.admin = admin or alongside.admin
         self.dispatcher = create_dispatcher(
             session_factory=session_factory,
             change_digests=self.digests,
             item_matcher=self.item_matcher,
+            admin_telegram_id=None if self.admin is None else self.admin.id,
         )
 
     async def send(

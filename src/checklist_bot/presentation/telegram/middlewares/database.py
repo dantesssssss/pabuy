@@ -23,6 +23,9 @@ from checklist_bot.infrastructure.persistence.repositories.deal_repository impor
 from checklist_bot.infrastructure.persistence.repositories.invitation_repository import (
     SqlAlchemyInvitationRepository,
 )
+from checklist_bot.infrastructure.persistence.repositories.thank_you_phrase_repository import (
+    SqlAlchemyThankYouPhraseRepository,
+)
 from checklist_bot.infrastructure.persistence.repositories.user_repository import (
     SqlAlchemyUserRepository,
 )
@@ -38,6 +41,7 @@ class DatabaseMiddleware(BaseMiddleware):
 
     Without an ``item_matcher`` the server has no deal search: ``deal_service`` is None.
     ``match_budget`` outlives updates, like the middleware, to count each user's matches.
+    ``admin_telegram_id`` decides on suggested thank-you phrases.
     """
 
     def __init__(
@@ -45,10 +49,13 @@ class DatabaseMiddleware(BaseMiddleware):
         session_factory: async_sessionmaker[AsyncSession],
         item_matcher: ItemMatcher | None = None,
         match_budget: MatchBudget | None = None,
+        *,
+        admin_telegram_id: int | None = None,
     ) -> None:
         self._session_factory = session_factory
         self._item_matcher = item_matcher
         self._match_budget = match_budget or MatchBudget()
+        self._admin_telegram_id = admin_telegram_id
 
     async def __call__(
         self,
@@ -79,5 +86,11 @@ class DatabaseMiddleware(BaseMiddleware):
             data["membership_service"] = MembershipService(
                 checklists, SqlAlchemyInvitationRepository(session), users, uow
             )
-            data["thanks_service"] = ThanksService(checklists, users)
+            data["thanks_service"] = ThanksService(
+                checklists,
+                users,
+                SqlAlchemyThankYouPhraseRepository(session),
+                uow,
+                admin_telegram_id=self._admin_telegram_id,
+            )
             return await handler(event, data)

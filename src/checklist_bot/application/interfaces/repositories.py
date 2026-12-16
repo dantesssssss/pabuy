@@ -17,6 +17,7 @@ from checklist_bot.domain.entities import (
     ListItem,
     ListMember,
     Offer,
+    ThankYouPhrase,
     User,
 )
 from checklist_bot.domain.enums import Store
@@ -121,6 +122,29 @@ class InvitationRepository(Protocol):
         when two people tap Join at the same moment.
         """
         ...
+
+
+class ThankYouPhraseRepository(Protocol):
+    async def add(self, phrase: ThankYouPhrase) -> bool:
+        """Save a new suggestion, unless a phrase with its ``text_key`` exists, whatever came
+        of it. Returns False then, even if someone else saved it a moment ago."""
+        ...
+
+    async def get(self, phrase_id: UUID) -> ThankYouPhrase | None: ...
+
+    async def update(self, phrase: ThankYouPhrase) -> None:  # status, decided_at
+        ...
+
+    async def approved_texts(self) -> list[str]:
+        """Approved phrases in the order they were approved: a new one only adds at the
+        end, so a phrase's position stays the same."""
+        ...
+
+    async def pending_count(self, suggested_by: UUID | None = None) -> int:
+        """Suggestions waiting for the admin: one user's, or everyone's."""
+        ...
+
+    async def oldest_pending(self) -> ThankYouPhrase | None: ...
 
 
 class DealRepository(Protocol):

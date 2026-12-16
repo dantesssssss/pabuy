@@ -17,10 +17,11 @@ from checklist_bot.domain.entities import (
     ListItem,
     ListMember,
     Offer,
+    ThankYouPhrase,
     User,
 )
 from checklist_bot.domain.entities.deals import cheapest_first, fold
-from checklist_bot.domain.enums import Store
+from checklist_bot.domain.enums import PhraseStatus, Store
 
 
 class FakeUnitOfWork:
@@ -175,6 +176,39 @@ class FakeInvitationRepository:
             return False
         self.invitations[invitation.id] = replace(invitation)
         return True
+
+
+class FakeThankYouPhraseRepository:
+    def __init__(self) -> None:
+        self.phrases: dict[UUID, ThankYouPhrase] = {}
+
+    async def add(self, phrase: ThankYouPhrase) -> bool:
+        if any(saved.text_key == phrase.text_key for saved in self.phrases.values()):
+            return False
+        self.phrases[phrase.id] = replace(phrase)
+        return True
+
+    async def get(self, phrase_id: UUID) -> ThankYouPhrase | None:
+        phrase = self.phrases.get(phrase_id)
+        return None if phrase is None else replace(phrase)
+
+    async def update(self, phrase: ThankYouPhrase) -> None:
+        self.phrases[phrase.id] = replace(phrase)
+
+    async def approved_texts(self) -> list[str]:
+        approved = [p for p in self.phrases.values() if p.status is PhraseStatus.APPROVED]
+        approved.sort(key=lambda p: (p.decided_at or p.created_at, p.created_at, p.id))
+        return [p.text for p in approved]
+
+    async def pending_count(self, suggested_by: UUID | None = None) -> int:
+        return sum(
+            p.status is PhraseStatus.PENDING and suggested_by in (None, p.suggested_by)
+            for p in self.phrases.values()
+        )
+
+    async def oldest_pending(self) -> ThankYouPhrase | None:
+        pending = [p for p in self.phrases.values() if p.status is PhraseStatus.PENDING]
+        return replace(min(pending, key=lambda p: (p.created_at, p.id))) if pending else None
 
 
 class FakeDealRepository:

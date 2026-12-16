@@ -18,6 +18,7 @@ from checklist_bot.infrastructure.persistence.models.deals import (
     OfferModel,
 )
 from checklist_bot.infrastructure.persistence.models.invitation import InvitationModel
+from checklist_bot.infrastructure.persistence.models.thanks import ThankYouPhraseModel
 from checklist_bot.infrastructure.persistence.models.user import UserModel
 
 __all__ = [
@@ -31,5 +32,6 @@ __all__ = [
     "ListItemModel",
     "ListMemberModel",
     "OfferModel",
+    "ThankYouPhraseModel",
     "UserModel",
 ]
