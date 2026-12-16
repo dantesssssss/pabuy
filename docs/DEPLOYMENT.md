@@ -288,6 +288,10 @@ sudo nano /etc/checklist-bot/env        # ALERT_CHAT_ID=<that number>
 The alert reads the file each time it runs, so nothing needs restarting. An empty
 `ALERT_CHAT_ID` turns alerts off.
 
+The bot reads `ALERT_CHAT_ID` too: that person approves the thank-you phrases users suggest
+from `/settings`. The bot reads it when it starts, so restart it after changing it
+(`sudo systemctl restart checklist-bot`). Empty: nobody can suggest phrases.
+
 **Trying it.** Kill the bot. systemd restarts it within ten seconds, and the "is being
 restarted" alert should arrive:
 

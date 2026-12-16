@@ -15,6 +15,7 @@ from checklist_bot.presentation.telegram.handlers import (
     items,
     lists,
     members,
+    settings,
     start,
     thanks,
 )
@@ -25,6 +26,7 @@ from checklist_bot.presentation.telegram.middlewares.user import UserMiddleware
 BOT_COMMANDS = [
     BotCommand(command="lists", description="Your lists"),
     BotCommand(command="newlist", description="Create a list"),
+    BotCommand(command="settings", description="Settings"),
 ]
 
 
@@ -38,11 +40,13 @@ def create_dispatcher(
     change_digests: ChangeDigests | None = None,
     item_matcher: ItemMatcher | None = None,
     match_budget: MatchBudget | None = None,
+    admin_telegram_id: int | None = None,
 ) -> Dispatcher:
     """Create the dispatcher with its middlewares and routers.
 
     Without an ``item_matcher`` (no Gemini key) the server has no deal search. Tests pass a
-    ``match_budget`` to change how many matches a user may ask for per day.
+    ``match_budget`` to change how many matches a user may ask for per day. Without an
+    ``admin_telegram_id`` (``ALERT_CHAT_ID``) nobody can suggest thank-you phrases.
 
     ``SimpleEventIsolation`` handles updates from the same user in the same chat one at a
     time, so a double tap or a repeated ``/start`` cannot race. Its lock is taken by aiogram's
@@ -64,7 +68,9 @@ def create_dispatcher(
     # can come from people who never started the bot.
     user_middleware = UserMiddleware()
     dispatcher.update.outer_middleware(
-        DatabaseMiddleware(session_factory, item_matcher, match_budget)
+        DatabaseMiddleware(
+            session_factory, item_matcher, match_budget, admin_telegram_id=admin_telegram_id
+        )
     )
     dispatcher.message.outer_middleware(user_middleware)
     dispatcher.callback_query.outer_middleware(user_middleware)
@@ -81,6 +87,7 @@ def create_dispatcher(
         members.create_router(),
         deals.create_router(),
         thanks.create_router(),
+        settings.create_router(),
         items.create_router(),
     )
     dispatcher.startup.register(set_bot_commands)

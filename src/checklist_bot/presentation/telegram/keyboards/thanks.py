@@ -19,7 +19,8 @@ NO_PHRASE = -1
 
 class Thank(CallbackData, prefix="ty"):
     """Shows a thank-you in a random language, before anything is sent; with
-    ``instead_of``, another one than that phrase. At most 56 bytes with under 1,000 phrases."""
+    ``instead_of``, another one than that phrase. At most 57 bytes: phrase numbers have at
+    most 4 digits (``APPROVED_PHRASES_FROM`` plus fewer than 9,000 approved)."""
 
     list_id: UUID
     telegram_id: int
@@ -27,7 +28,7 @@ class Thank(CallbackData, prefix="ty"):
 
 
 class SendThanks(CallbackData, prefix="tx"):
-    """Sends the thank-you shown: the phrase at ``index``. At most 56 bytes, as above."""
+    """Sends the thank-you shown: the phrase numbered ``index``. At most 57 bytes, as above."""
 
     list_id: UUID
     telegram_id: int

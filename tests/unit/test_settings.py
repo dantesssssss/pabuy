@@ -9,8 +9,6 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 ENV_EXAMPLE = PROJECT_ROOT / ".env.example"
 SERVER_ENV_EXAMPLE = PROJECT_ROOT / "deploy" / "checklist-bot.env.example"
 SERVICE_UNIT = PROJECT_ROOT / "deploy" / "checklist-bot.service"
-# Read by deploy/ scripts on the server, not by the bot.
-SERVER_ONLY_SETTINGS = {ENV_EXAMPLE: set(), SERVER_ENV_EXAMPLE: {"ALERT_CHAT_ID"}}
 SETTINGS_ENV_VARS = (
     "BOT_TOKEN",
     "DATABASE_URL",
@@ -19,6 +17,7 @@ SETTINGS_ENV_VARS = (
     "GEMINI_API_KEY",
     "GEMINI_MODEL",
     "GEMINI_MIN_INTERVAL_SECONDS",
+    "ALERT_CHAT_ID",
 )
 FAKE_TOKEN = "123456:test-token"
 
@@ -128,6 +127,33 @@ def test_a_gemini_model_that_is_not_a_model_name_is_rejected(
         Settings(_env_file=None)
 
 
+@pytest.mark.parametrize(("value", "admin"), [("123456789", 123456789), ("", None), (" ", None)])
+def test_the_admin_is_the_person_alerts_go_to(
+    monkeypatch: pytest.MonkeyPatch, value: str, admin: int | None
+) -> None:
+    monkeypatch.setenv("BOT_TOKEN", FAKE_TOKEN)
+    monkeypatch.setenv("ALERT_CHAT_ID", value)
+
+    assert Settings(_env_file=None).admin_telegram_id == admin
+
+
+def test_without_alert_chat_id_there_is_no_admin(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("BOT_TOKEN", FAKE_TOKEN)
+
+    assert Settings(_env_file=None).admin_telegram_id is None
+
+
+@pytest.mark.parametrize("value", ["@anna", "-100123", "0"])
+def test_an_admin_that_is_not_a_persons_telegram_id_is_rejected(
+    monkeypatch: pytest.MonkeyPatch, value: str
+) -> None:
+    monkeypatch.setenv("BOT_TOKEN", FAKE_TOKEN)
+    monkeypatch.setenv("ALERT_CHAT_ID", value)
+
+    with pytest.raises(ValidationError, match="ALERT_CHAT_ID"):
+        Settings(_env_file=None)
+
+
 def test_unknown_log_level_is_rejected(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("BOT_TOKEN", FAKE_TOKEN)
     monkeypatch.setenv("LOG_LEVEL", "VERBOSE")
@@ -162,7 +188,7 @@ def test_env_example_documents_every_setting(example: Path) -> None:
     variables = {
         str(field.validation_alias or name).upper() for name, field in Settings.model_fields.items()
     }
-    assert documented == variables | SERVER_ONLY_SETTINGS[example]
+    assert documented == variables
 
 
 def test_the_server_keeps_its_database_where_the_service_may_write() -> None:

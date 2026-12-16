@@ -30,6 +30,7 @@ interaction happens in private chats with the bot.
 | **Member** | A user who belongs to a list, with exactly one role in that list. |
 | **OWNER**  | The member who created the list. Every list has exactly one owner. |
 | **EDITOR** | A member who joined through an invitation. |
+| **Admin**  | The person running the bot: the Telegram ID in `ALERT_CHAT_ID`, who also gets the server's alerts. Approves the thank-you phrases users suggest (FR-26). Not a list role. |
 
 Roles are per list: the same person can own one list and edit another.
 
@@ -153,6 +154,17 @@ decorations are left out, even when they are in the same leaflet.
     be delivered can be tried again.
   - Only another member of the same list can be thanked, checked on every tap. Nothing is
     stored.
+- **FR-26** Users can suggest new thank-you phrases, which the admin approves. **Implemented**:
+  - `/settings` → **💛 Suggest a thank-you** asks for a phrase: one line of 1 to 60
+    characters with at least one letter. A phrase that matches one in the file or one
+    suggested before (even rejected) is refused; case, accents and emoji don't count. A
+    user may have 3 suggestions waiting.
+  - The admin gets each suggestion with **✅ Add** and **❌ Reject**. Their `/settings`
+    shows **📋 Review suggestions (N)**, oldest first, in case a message was missed.
+  - The suggester is told the outcome. Added phrases join the random pick for 🙏 Thank you.
+  - The admin's own suggestions are added at once. Only the admin can decide, checked on
+    every tap. Without `ALERT_CHAT_ID`, suggesting is off and `/settings` has nothing to
+    set.
 
 ## 4. Use cases
 

@@ -48,6 +48,9 @@ class Settings(DatabaseSettings):
     gemini_model: str = Field(default="gemini-3.5-flash-lite", pattern=r"^[a-z0-9][a-z0-9.-]*$")
     # Spacing between requests, for the free tier's per-minute limit.
     gemini_min_interval_seconds: float = Field(default=4.0, ge=0, le=600)
+    # The admin: a person's Telegram ID. The server's alerts go there (deploy/alert.sh), and
+    # the bot asks them to approve the thank-you phrases users suggest. None: no suggestions.
+    admin_telegram_id: int | None = Field(default=None, gt=0, validation_alias="ALERT_CHAT_ID")
 
     @field_validator("bot_token")
     @classmethod
@@ -68,6 +71,12 @@ class Settings(DatabaseSettings):
         if isinstance(value, str):
             return tuple(dict.fromkeys(key.strip() for key in value.split(",") if key.strip()))
         return value
+
+    @field_validator("admin_telegram_id", mode="before")
+    @classmethod
+    def _blank_is_no_admin(cls, value: object) -> object:
+        """``ALERT_CHAT_ID=`` in an env file means no admin, as it means no alerts."""
+        return None if isinstance(value, str) and not value.strip() else value
 
     @field_validator("gemini_model", mode="before")
     @classmethod

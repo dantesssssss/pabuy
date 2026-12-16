@@ -58,6 +58,7 @@ Then edit `.env`:
 | `GEMINI_API_KEY` | no     | empty                                    | Gemini API key for deal search, from [AI Studio](https://aistudio.google.com/apikey); the free tier is enough. Empty: deal search is off. Several keys, separated by commas, are used in that order, each until its daily quota is used up; only keys of different Google projects add quota, as one project's keys share it. A Gemini app subscription (also the student plan) does not include API keys. Keep it secret. |
 | `GEMINI_MODEL` | no       | `gemini-3.5-flash-lite`                  | Model that reads leaflet pages and matches list items with offers |
 | `GEMINI_MIN_INTERVAL_SECONDS` | no | `4`                           | Spacing between Gemini requests, for the free tier's per-minute limit |
+| `ALERT_CHAT_ID` | no      | empty                                    | Your Telegram ID: you approve the thank-you phrases users suggest, and on a server the alerts go to you. Empty: nobody can suggest phrases. |
 
 Environment variables override `.env`. Run commands from the project root, because both
 `.env` and the default SQLite path are resolved relative to the current directory.
@@ -114,6 +115,9 @@ In a private chat with the bot:
   random language, exactly as the other person will get it. Send it, roll **🎲 Another
   language**, or **✍️ Write** a message of your own. Add phrases to
   `src/checklist_bot/domain/thank_you_phrases.py`.
+- `/settings` → **💛 Suggest a thank-you**: the admin (`ALERT_CHAT_ID`) gets it with
+  **✅ Add** and **❌ Reject**, and added phrases join the random pick. The admin's
+  `/settings` also lists the suggestions waiting.
 
 Both people must have started the bot. Opening the invitation link takes care of that.
 
@@ -160,6 +164,7 @@ uv run alembic upgrade head      # apply migrations
 | Change notices for the other members of a shared list    | Done            |
 | A tick undone within 2 seconds is not reported to the others | Done        |
 | Thanking whoever ticked items off, in a random language or one's own words | Done |
+| Thank-you phrases suggested by users, approved by the admin from `/settings` | Done |
 | Editing other members' open list messages in place       | Not planned yet |
 | Running on a Linux server: systemd service, deploy script, daily backups | Done |
 | Telegram alert to the admin when the bot or a backup fails | Done |

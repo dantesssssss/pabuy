@@ -4,7 +4,7 @@ from dataclasses import dataclass, field
 from datetime import date
 from uuid import UUID
 
-from checklist_bot.domain.entities import Checklist, ListItem, Offer, User
+from checklist_bot.domain.entities import Checklist, ListItem, Offer, ThankYouPhrase, User
 from checklist_bot.domain.enums import ListType, MemberRole
 
 
@@ -122,11 +122,42 @@ class ListChange:
 class Thanks:
     """A thank-you from the actor to ``recipient`` about a list they share.
 
-    ``index`` is the phrase's position among the thank-you phrases, which the button to send
-    it carries; ``text`` is the phrase, or the actor's own message (``index`` None).
+    ``index`` is the phrase's number, which the button to send it carries: its position in
+    the file, or ``APPROVED_PHRASES_FROM`` plus its position among the approved ones.
+    ``text`` is the phrase, or the actor's own message (``index`` None).
     """
 
     checklist: Checklist
     recipient: User
     text: str
     index: int | None = None
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SettingsView:
+    """What /settings offers the actor: suggesting thank-yous, and to the admin the number of
+    suggestions waiting (``pending``, None for everyone else)."""
+
+    can_suggest: bool
+    pending: int | None = None
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class Suggestion:
+    """A suggested thank-you and who suggested it. ``notify`` is the admin, to ask them to
+    decide, or None: the admin's own suggestions are added at once, and an admin who never
+    started the bot cannot be messaged."""
+
+    phrase: ThankYouPhrase
+    suggester: User
+    notify: User | None = None
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class PhraseDecision:
+    """The admin's decision on a suggestion, to tell its ``suggester``, and how many
+    suggestions are still waiting."""
+
+    phrase: ThankYouPhrase
+    suggester: User
+    pending: int

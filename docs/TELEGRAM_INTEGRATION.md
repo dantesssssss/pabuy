@@ -58,12 +58,14 @@ outer middlewares → router filters → inner middlewares → handler
   | `members.py` | The members screen: remove a member, leave a list. |
   | `deals.py` | Deal search: the stores screen and the Deals screen of a shopping list. Included even without a Gemini key, to refuse buttons left from before. |
   | `thanks.py` | The thanks buttons under change messages: a thank-you shown, sent, or a message of one's own (§7). |
+  | `settings.py` | `/settings`; suggesting a thank-you phrase; the admin's ✅ Add / ❌ Reject and review screen. |
   | `items.py` | Item buttons, and **any other plain text**, which adds items. Must stay last. |
 
 - **Filters:** `CommandStart()`, `Command("lists")`, `F.text`, FSM states, and
   `SomeCallback.filter()` for buttons.
-- **Command menu:** on startup the dispatcher calls `set_my_commands` with `/lists` and
-  `/newlist`, scoped to private chats, so Telegram suggests them next to the message field.
+- **Command menu:** on startup the dispatcher calls `set_my_commands` with `/lists`,
+  `/newlist` and `/settings`, scoped to private chats, so Telegram suggests them next to the
+  message field.
 - **Middlewares** (implemented): `DatabaseMiddleware` opens a session per update and
   provides the services, which commit before the handler replies. `UserMiddleware` runs for
   messages and callback queries only; it registers the sender and provides `current_user`
@@ -80,7 +82,7 @@ outer middlewares → router filters → inner middlewares → handler
 
 ### Conversation state
 
-Three pieces of per-user state live in aiogram's FSM, with the default in-memory storage:
+Four pieces of per-user state live in aiogram's FSM, with the default in-memory storage:
 
 - **Waiting for a list name.** Choosing a type in `/newlist` sets the state
   `NewListForm.name`, and **🏷 Rename** sets `RenameForm.name` (with the list's ID in the
@@ -95,6 +97,9 @@ Three pieces of per-user state live in aiogram's FSM, with the default in-memory
   thank-you shown, sets `ThanksForm.text`, with the list, the person to thank and the change
   message in the state data. The next plain text is sent to them. A message that is empty
   or too long keeps the state. Commands and buttons clear it, as above.
+- **Waiting for a phrase to suggest.** **💛 Suggest a thank-you** in `/settings` sets
+  `SuggestForm.text`; the next plain text is the suggestion. A phrase that breaks the rules
+  or is there already keeps the state. Commands and buttons clear it, as above.
 - **The active list.** Opening, creating or changing a list remembers its ID
   (`presentation/telegram/active_list.py`). Plain text outside any state adds items to it;
   without one, the bot replies with how to open a list. Deleting the list, or losing access
@@ -221,9 +226,12 @@ Tapping a callback button sends a `callback_query` carrying the button's `callba
   | `DealStores` | `ds` | `list_id` | 35 bytes |
   | `SetDealStore` | `dw` | `list_id`, `store`, `watch` | 47 bytes |
   | `TurnOffDeals` | `dx` | `list_id` | 35 bytes |
-  | `Thank` | `ty` | `list_id`, `telegram_id`, `instead_of` (-1 = none) | 56 bytes, with fewer than 1,000 phrases |
-  | `SendThanks` | `tx` | `list_id`, `telegram_id`, `index` | 56 bytes, with fewer than 1,000 phrases |
+  | `Thank` | `ty` | `list_id`, `telegram_id`, `instead_of` (-1 = none) | 57 bytes: phrase numbers have at most 4 digits |
+  | `SendThanks` | `tx` | `list_id`, `telegram_id`, `index` | 57 bytes |
   | `WriteThanks` | `tw` | `list_id`, `telegram_id`, `from_preview` | 54 bytes |
+  | `SuggestPhrase` | `sp` | none | 2 bytes |
+  | `ReviewPhrases` | `rv` | none (admin only) | 2 bytes |
+  | `DecidePhrase` | `pr` | `phrase_id`, `approve` (admin only) | 37 bytes |
 
   `RemoveMember` names the member by Telegram ID (at most 16 digits) because a second UUID
   would not fit; the service looks the user up and checks they are a member of that list.

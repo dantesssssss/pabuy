@@ -99,12 +99,15 @@ async def run(settings: Settings) -> None:
                 )
             )
         dispatcher = create_dispatcher(
-            session_factory=create_session_factory(engine), item_matcher=matcher
+            session_factory=create_session_factory(engine),
+            item_matcher=matcher,
+            admin_telegram_id=settings.admin_telegram_id,
         )
         logger.info(
-            "Starting long polling (environment=%s, deal search %s)",
+            "Starting long polling (environment=%s, deal search %s, phrase suggestions %s)",
             settings.environment,
             "on" if matcher else "off",
+            "on" if settings.admin_telegram_id else "off",
         )
         # When polling stops, aiogram waits for updates still being handled (they may report
         # changes), runs the shutdown hooks (they deliver pending digests), then closes the
