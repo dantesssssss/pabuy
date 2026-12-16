@@ -1,4 +1,5 @@
-"""Ports for deal search: where leaflets come from and what reads offers from their pages.
+"""Ports for deal search: where leaflets come from, what reads offers from their pages, and
+what matches a list's items with offers.
 
 Implementations live in ``infrastructure.deals``. They raise the exceptions below, never
 their own library's, so services can tell a broken source from a used-up quota.
@@ -8,7 +9,9 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import date
 from typing import Protocol
+from uuid import UUID
 
+from checklist_bot.domain.entities import ListItem, Offer
 from checklist_bot.domain.enums import Store
 
 
@@ -17,7 +20,7 @@ class DealSourceError(Exception):
 
 
 class ExtractionError(Exception):
-    """Reading offers from leaflet pages failed, after any retries."""
+    """The AI model could not read offers or match items, after any retries."""
 
 
 class QuotaExhaustedError(ExtractionError):
@@ -78,4 +81,13 @@ class LeafletSource(Protocol):
 class OfferExtractor(Protocol):
     async def extract(self, leaflet: LeafletRef, pages: Sequence[PageImage]) -> list[OfferDraft]:
         """The grocery offers printed on ``pages``. Non-grocery products are left out."""
+        ...
+
+
+class ItemMatcher(Protocol):
+    async def match(
+        self, items: Sequence[ListItem], offers: Sequence[Offer]
+    ) -> dict[UUID, list[UUID]]:
+        """For each item, the IDs of the offers that are that product, whatever language the
+        item is written in. Items without any are left out."""
         ...

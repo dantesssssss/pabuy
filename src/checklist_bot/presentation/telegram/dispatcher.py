@@ -5,8 +5,11 @@ from aiogram.fsm.storage.memory import SimpleEventIsolation
 from aiogram.types import BotCommand, BotCommandScopeAllPrivateChats
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from checklist_bot.application.interfaces.deals import ItemMatcher
+from checklist_bot.application.services.deal_service import MatchBudget
 from checklist_bot.presentation.telegram.digests import ChangeDigests
 from checklist_bot.presentation.telegram.handlers import (
+    deals,
     errors,
     invitations,
     items,
@@ -32,8 +35,13 @@ def create_dispatcher(
     *,
     session_factory: async_sessionmaker[AsyncSession],
     change_digests: ChangeDigests | None = None,
+    item_matcher: ItemMatcher | None = None,
+    match_budget: MatchBudget | None = None,
 ) -> Dispatcher:
     """Create the dispatcher with its middlewares and routers.
+
+    Without an ``item_matcher`` (no Gemini key) the server has no deal search. Tests pass a
+    ``match_budget`` to change how many matches a user may ask for per day.
 
     ``SimpleEventIsolation`` handles updates from the same user in the same chat one at a
     time, so a double tap or a repeated ``/start`` cannot race. Its lock is taken by aiogram's
@@ -54,7 +62,9 @@ def create_dispatcher(
     # other private-chat updates (e.g. business messages from a connected account's customers)
     # can come from people who never started the bot.
     user_middleware = UserMiddleware()
-    dispatcher.update.outer_middleware(DatabaseMiddleware(session_factory))
+    dispatcher.update.outer_middleware(
+        DatabaseMiddleware(session_factory, item_matcher, match_budget)
+    )
     dispatcher.message.outer_middleware(user_middleware)
     dispatcher.callback_query.outer_middleware(user_middleware)
     dispatcher.callback_query.middleware(abandon_pending_input)
@@ -68,6 +78,7 @@ def create_dispatcher(
         start.create_router(),
         lists.create_router(),
         members.create_router(),
+        deals.create_router(),
         items.create_router(),
     )
     dispatcher.startup.register(set_bot_commands)

@@ -32,17 +32,20 @@ every 10 seconds, including a wrong `DATABASE_URL`, which makes the migration st
 (§9). Either way, the bot messages you on Telegram (§7).
 
 No port needs to be open: long polling only makes outgoing HTTPS requests to
-`api.telegram.org`, and deploys are fetched from GitHub, never pushed to the server (§4).
+`api.telegram.org` (and, with deal search on, `generativelanguage.googleapis.com`), and
+deploys are fetched from GitHub, never pushed to the server (§4).
 
 **Deal search.** Every morning at about 06:00 Polish time `checklist-bot-deals.timer` runs
 `checklist-bot deals` once, as the bot's user and in the same sandbox. It reads the new
 leaflets of Lidl, Biedronka, Auchan, Rossmann and Hebe from `www.gazetkowo.pl` (page images
 from `cdn1.promotons.com`), has Gemini read their grocery offers
-(`generativelanguage.googleapis.com`), stores them in the same database and exits. It
-needs `GEMINI_API_KEY`; without one it logs "Deal search is off" and does nothing. A missed
-run (the VM was off) runs at the next boot. If a store or a leaflet cannot be read, the job
-still imports the rest, then fails, which sends an alert (§7). Running out of the free
-tier's daily Gemini quota is not a failure: the rest waits for the next morning.
+(`generativelanguage.googleapis.com`), stores them in the same database, matches the
+shopping lists that changed with them, and exits. It needs `GEMINI_API_KEY`; without one
+it logs "Deal search is off" and does nothing. A missed run (the VM was off) runs at the
+next boot. If a store, a leaflet or a list cannot be done, the job still does the rest,
+then fails, which sends an alert (§7). Running out of the free tier's daily Gemini quota is
+not a failure: the rest waits for the next morning. The bot uses the same key to match a
+list when someone opens its Deals screen, and logs "deal search on" when it starts.
 
 ## 2. Before you start
 
@@ -203,9 +206,10 @@ systemctl list-timers checklist-bot-backup.timer  # when the next backup runs
 systemctl list-timers checklist-bot-deals.timer   # when the next leaflet import runs
 ```
 
-To turn deal search on later, set `GEMINI_API_KEY` in `/etc/checklist-bot/env`. The next
-morning's run reads every current leaflet, a few hundred Gemini requests. On the free tier
-that can take two or three mornings, as each stops at the daily quota.
+To turn deal search on later, set `GEMINI_API_KEY` in `/etc/checklist-bot/env` and
+restart the bot, which then shows the 🏷 buttons. The next morning's run reads every
+current leaflet, a few hundred Gemini requests. On the free tier that can take two or three
+mornings, as each stops at the daily quota.
 
 ## 6. Backups
 
@@ -320,13 +324,14 @@ journalctl -u 'checklist-bot-alert@*' -n 5     # what the alert did
 - The Gemini API key, like the bot token, lives only in `/etc/checklist-bot/env`. It goes
   to Google in a request header, never in a URL, and nothing logs it: a refused request is
   reported by Google's status and message only, with any key in that message blanked. The
-  bot and the deploy job have it in their environment too, unused, because they read the
-  same file; the backup job and `update.sh` run without it.
+  bot uses it too, to match lists on demand. The deploy job has it in its environment,
+  unused, because it reads the same file; the backup job and `update.sh` run without it.
 - The leaflet import fetches only HTTPS URLs on `www.gazetkowo.pl` and
   `cdn1.promotons.com`, without following redirects, with a size limit on every response,
-  although the leaflet pages name the image addresses. What it sends to Gemini is leaflet
-  pages, public already, never anything from users' lists. On the free tier Google may use
-  what it receives to improve its products.
+  although the leaflet pages name the image addresses. What goes to Gemini is leaflet
+  pages, public already, and the open item names of lists that watch stores, with no user
+  names or IDs; the stores screen tells users so. On the free tier Google may use what it
+  receives to improve its products.
 - The VM accepts SSH from your IP only, with the key Azure set up. The bot needs no
   inbound ports.
 - Ubuntu installs security updates automatically (`unattended-upgrades`). Reboot when
@@ -345,6 +350,7 @@ journalctl -u 'checklist-bot-alert@*' -n 5     # what the alert did
 | `update.sh` says `uv: not found` | Open a new SSH session after installing uv, or run `source "$HOME/.local/bin/env"`. |
 | `update.sh` says to run it as the admin user | Run it without `sudo`; it calls `sudo` itself where needed. |
 | The leaflet import failed, or imported nothing | `journalctl -u checklist-bot-deals --since today` says why, one line per store or leaflet: gazetkowo.pl unreachable or changed ("no leaflet list", "no page list": the site's layout changed and `infrastructure/deals/gazetkowo.py` needs updating), or Gemini refusing ("HTTP 400 … API key not valid": check `GEMINI_API_KEY`). "HTTP 503 … high demand": the free tier was overloaded for minutes on end, nothing to fix; what was read is kept and the next morning reads on. "Deal search is off": no key is set. "stopped at Gemini's daily quota" is expected while the first import catches up. No `checklist-bot-deals.timer` in `systemctl list-timers`: run `update.sh HEAD` once (§4). |
+| A list says "Couldn't look for new deals just now" | Gemini did not answer the bot within two tries. `journalctl -u checklist-bot --since today` shows "Could not match list … with offers" and Google's reason. Usually a busy free tier ("HTTP 503") or its daily quota ("HTTP 429"), which pass; "Matching failed" lines from the morning job mean the same. No 🏷 buttons at all: the bot started without `GEMINI_API_KEY` ("deal search off" in its first log lines). |
 | A failure sent no alert | `journalctl -u 'checklist-bot-alert@*'` says why: `ALERT_CHAT_ID` not set, Telegram unreachable, or "chat not found" (that person never pressed Start in the bot). |
 
 ## 10. Why systemd and not Docker

@@ -1,13 +1,14 @@
 """Checklist: a named to-do or shopping list (table ``lists``)."""
 
+from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Self
 from uuid import UUID, uuid4
 
 from checklist_bot.domain.entities.text import normalize_text
-from checklist_bot.domain.enums import ListType
-from checklist_bot.domain.exceptions import InvalidListNameError
+from checklist_bot.domain.enums import ListType, Store
+from checklist_bot.domain.exceptions import DealsNotAvailableError, InvalidListNameError
 
 MAX_LIST_NAME_LENGTH = 100
 
@@ -26,6 +27,9 @@ class Checklist:
     owner_id: UUID
     created_at: datetime
     updated_at: datetime
+    # Deal search: the stores whose leaflets this list's items are matched against. None:
+    # deal search is off.
+    deal_stores: frozenset[Store] = frozenset()
 
     @classmethod
     def create(cls, *, name: str, list_type: ListType, owner_id: UUID, now: datetime) -> Self:
@@ -44,6 +48,20 @@ class Checklist:
         if new_name == self.name:
             return False
         self.name = new_name
+        self.updated_at = now
+        return True
+
+    def set_deal_stores(self, stores: Iterable[Store], *, now: datetime) -> bool:
+        """Choose the stores to look for deals in; none turns deal search off.
+
+        Shopping lists only. Returns False if the stores are unchanged.
+        """
+        if self.list_type is not ListType.SHOPPING:
+            raise DealsNotAvailableError
+        chosen = frozenset(stores)
+        if chosen == self.deal_stores:
+            return False
+        self.deal_stores = chosen
         self.updated_at = now
         return True
 

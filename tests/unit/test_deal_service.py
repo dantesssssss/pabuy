@@ -1,0 +1,487 @@
+"""Deal search on shopping lists: choosing stores, when items are matched with offers, and
+what happens when the AI model cannot be asked."""
+
+from datetime import UTC, date, datetime, timedelta
+from uuid import UUID, uuid4
+
+import pytest
+
+from checklist_bot.application.interfaces.deals import ExtractionError, QuotaExhaustedError
+from checklist_bot.application.services.checklist_service import ChecklistService
+from checklist_bot.application.services.deal_service import (
+    MAX_MATCHES_PER_ITEM,
+    DealService,
+    MatchBudget,
+)
+from checklist_bot.domain.entities import Leaflet, ListItem, ListMember, Offer, User
+from checklist_bot.domain.enums import ListType, Store
+from checklist_bot.domain.exceptions import DealsNotAvailableError, ListNotFoundError
+from fakes import (
+    FakeChecklistRepository,
+    FakeDealRepository,
+    FakeItemMatcher,
+    FakeItemRepository,
+    FakeUnitOfWork,
+    FakeUserRepository,
+)
+
+# Tuesday 15 December 2026, noon in Warsaw.
+START = datetime(2026, 12, 15, 11, 0, tzinfo=UTC)
+TODAY = date(2026, 12, 15)
+
+
+class Harness:
+    def __init__(self) -> None:
+        self.now = START
+        self.users = FakeUserRepository()
+        self.items = FakeItemRepository()
+        self.checklists = FakeChecklistRepository(self.items)
+        self.deals = FakeDealRepository(self.checklists, self.items)
+        self.uow = FakeUnitOfWork()
+        self.matcher = FakeItemMatcher()
+        self.budget = MatchBudget(per_day=3)
+        self.lists = ChecklistService(
+            self.checklists, self.items, self.users, self.uow, clock=self.clock, deals=self.deals
+        )
+        self.service = DealService(
+            self.checklists,
+            self.items,
+            self.deals,
+            self.users,
+            self.uow,
+            matcher=self.matcher,
+            clock=self.clock,
+            budget=self.budget,
+        )
+
+    def clock(self) -> datetime:
+        return self.now
+
+    def tick(self) -> None:
+        self.now += timedelta(seconds=1)
+
+    def user(self, telegram_id: int, name: str) -> User:
+        user = User.register(telegram_id=telegram_id, first_name=name, username=None, now=START)
+        self.users.users[telegram_id] = user
+        return user
+
+    async def new_list(
+        self, owner: User, *titles: str, list_type: ListType = ListType.SHOPPING
+    ) -> UUID:
+        checklist = await self.lists.create_list(actor=owner, name="Groceries", list_type=list_type)
+        if titles:
+            await self.lists.add_items(actor=owner, list_id=checklist.id, titles=titles)
+        return checklist.id
+
+    async def offer(
+        self,
+        product: str,
+        price: int | None = 299,
+        *,
+        store: Store = Store.LIDL,
+        valid_from: date = date(2026, 12, 14),
+        valid_until: date = date(2026, 12, 20),
+    ) -> Offer:
+        """A leaflet with one offer, imported now."""
+        leaflet = Leaflet.create(
+            store=store,
+            source_id=product,
+            title=f"Leaflet with {product}",
+            source_url="https://www.gazetkowo.pl/x",
+            valid_from=valid_from,
+            valid_until=valid_until,
+            now=self.now,
+        )
+        made = Offer.create(
+            leaflet=leaflet,
+            product=product,
+            price_grosze=price,
+            regular_price_grosze=None,
+            promo=None if price else "1+1 gratis",
+            conditions=None,
+            valid_from=None,
+            valid_until=None,
+            page=1,
+        )
+        await self.deals.save_leaflet(leaflet, [made])
+        return made
+
+    async def item(self, list_id: UUID, title: str) -> ListItem:
+        [item] = [i for i in await self.items.for_list(list_id) if i.title == title]
+        return item
+
+
+@pytest.fixture
+def h() -> Harness:
+    return Harness()
+
+
+async def test_any_member_chooses_stores_and_the_others_hear_of_it(h: Harness) -> None:
+    anna, boris = h.user(1, "Anna"), h.user(2, "Boris")
+    list_id = await h.new_list(anna)
+    await h.checklists.add_member(ListMember.editor(list_id=list_id, user_id=boris.id, now=START))
+
+    change = await h.service.set_store(actor=boris, list_id=list_id, store=Store.LIDL, watch=True)
+    await h.service.set_store(actor=boris, list_id=list_id, store=Store.HEBE, watch=True)
+
+    assert [u.first_name for u in change.notify] == ["Anna"]
+    saved = await h.checklists.get(list_id)
+    assert saved is not None
+    assert saved.deal_stores == {Store.LIDL, Store.HEBE}
+
+
+async def test_choosing_a_store_already_chosen_tells_no_one(h: Harness) -> None:
+    anna, boris = h.user(1, "Anna"), h.user(2, "Boris")
+    list_id = await h.new_list(anna)
+    await h.checklists.add_member(ListMember.editor(list_id=list_id, user_id=boris.id, now=START))
+    await h.service.set_store(actor=anna, list_id=list_id, store=Store.LIDL, watch=True)
+
+    again = await h.service.set_store(actor=anna, list_id=list_id, store=Store.LIDL, watch=True)
+
+    assert again.notify == []
+
+
+async def test_turning_deal_search_off_drops_every_store(h: Harness) -> None:
+    anna = h.user(1, "Anna")
+    list_id = await h.new_list(anna)
+    await h.service.set_store(actor=anna, list_id=list_id, store=Store.LIDL, watch=True)
+
+    change = await h.service.turn_off(actor=anna, list_id=list_id)
+
+    assert change.checklist.deal_stores == frozenset()
+    assert not await h.deals.needs_matching(list_id)
+
+
+async def test_only_members_choose_stores(h: Harness) -> None:
+    anna, mallory = h.user(1, "Anna"), h.user(3, "Mallory")
+    list_id = await h.new_list(anna)
+
+    with pytest.raises(ListNotFoundError):
+        await h.service.set_store(actor=mallory, list_id=list_id, store=Store.LIDL, watch=True)
+    with pytest.raises(ListNotFoundError):
+        await h.service.deals(actor=mallory, list_id=list_id)
+
+
+async def test_a_to_do_list_has_no_deal_search(h: Harness) -> None:
+    anna = h.user(1, "Anna")
+    list_id = await h.new_list(anna, list_type=ListType.TODO)
+
+    with pytest.raises(DealsNotAvailableError):
+        await h.service.set_store(actor=anna, list_id=list_id, store=Store.LIDL, watch=True)
+    with pytest.raises(DealsNotAvailableError):
+        await h.service.deals(actor=anna, list_id=list_id)
+
+
+async def test_the_first_look_at_deals_asks_the_model_and_later_looks_do_not(h: Harness) -> None:
+    anna = h.user(1, "Anna")
+    list_id = await h.new_list(anna, "молоко", "Chleb")
+    milk = await h.offer("Mleko UHT 3,2% 1 l", 279)
+    cheaper_milk = await h.offer("Mleko łaciate 1 l", 249)
+    h.matcher.words["молоко"] = "Mleko"
+    await h.service.set_store(actor=anna, list_id=list_id, store=Store.LIDL, watch=True)
+    assert await h.service.needs_matching(actor=anna, list_id=list_id)
+
+    first = await h.service.deals(actor=anna, list_id=list_id)
+    second = await h.service.deals(actor=anna, list_id=list_id)
+
+    assert len(h.matcher.calls) == 1
+    milk_item = await h.item(list_id, "молоко")
+    assert first.offers == {milk_item.id: [cheaper_milk, milk]}
+    assert second.offers == first.offers
+    assert [item.title for item in first.items] == ["молоко", "Chleb"]
+    assert not first.check_failed
+    assert not await h.service.needs_matching(actor=anna, list_id=list_id)
+
+
+async def test_only_open_items_and_the_watched_stores_running_offers_are_sent(
+    h: Harness,
+) -> None:
+    anna = h.user(1, "Anna")
+    list_id = await h.new_list(anna, "Mleko", "Masło")
+    await h.lists.set_item_completed(
+        actor=anna, item_id=(await h.item(list_id, "Masło")).id, completed=True
+    )
+    await h.offer("Mleko Lidl")
+    await h.offer("Mleko Hebe", store=Store.HEBE)
+    await h.offer("Mleko next week", valid_from=date(2026, 12, 21), valid_until=date(2026, 12, 23))
+    await h.offer("Mleko last week", valid_from=date(2026, 12, 7), valid_until=date(2026, 12, 14))
+    await h.service.set_store(actor=anna, list_id=list_id, store=Store.LIDL, watch=True)
+
+    await h.service.deals(actor=anna, list_id=list_id)
+
+    [(items, offers)] = h.matcher.calls
+    assert items == ["Mleko"]
+    assert sorted(offers) == ["Mleko Lidl", "Mleko next week"]
+
+
+async def test_a_list_is_matched_again_after_a_new_item_or_an_untick(h: Harness) -> None:
+    anna = h.user(1, "Anna")
+    list_id = await h.new_list(anna, "Mleko")
+    await h.offer("Mleko 1 l")
+    await h.service.set_store(actor=anna, list_id=list_id, store=Store.LIDL, watch=True)
+    await h.service.deals(actor=anna, list_id=list_id)
+    milk = await h.item(list_id, "Mleko")
+
+    h.tick()
+    await h.lists.set_item_completed(actor=anna, item_id=milk.id, completed=True)
+    assert not await h.deals.needs_matching(list_id)
+
+    h.tick()
+    await h.lists.set_item_completed(actor=anna, item_id=milk.id, completed=False)
+    assert await h.deals.needs_matching(list_id)
+    await h.service.deals(actor=anna, list_id=list_id)
+
+    h.tick()
+    await h.lists.add_items(actor=anna, list_id=list_id, titles=["Jajka"])
+    assert await h.deals.needs_matching(list_id)
+
+
+async def test_a_list_is_matched_again_when_its_stores_get_new_offers(h: Harness) -> None:
+    anna = h.user(1, "Anna")
+    list_id = await h.new_list(anna, "Mleko")
+    await h.service.set_store(actor=anna, list_id=list_id, store=Store.LIDL, watch=True)
+    await h.service.deals(actor=anna, list_id=list_id)
+
+    h.tick()
+    await h.offer("Mleko Hebe", store=Store.HEBE)
+    assert not await h.deals.needs_matching(list_id)
+
+    h.tick()
+    await h.offer("Mleko Lidl")
+    assert await h.deals.needs_matching(list_id)
+
+
+async def test_changing_stores_drops_the_matches_found_for_the_old_ones(h: Harness) -> None:
+    anna = h.user(1, "Anna")
+    list_id = await h.new_list(anna, "Mleko")
+    await h.offer("Mleko Lidl")
+    h.matcher.words["Mleko"] = "Mleko"
+    await h.service.set_store(actor=anna, list_id=list_id, store=Store.LIDL, watch=True)
+    assert (await h.service.deals(actor=anna, list_id=list_id)).offers
+
+    await h.service.set_store(actor=anna, list_id=list_id, store=Store.HEBE, watch=True)
+    await h.service.set_store(actor=anna, list_id=list_id, store=Store.LIDL, watch=False)
+
+    assert await h.deals.matched_offers(list_id, today=TODAY) == {}
+    assert await h.deals.needs_matching(list_id)
+
+
+async def test_when_the_model_fails_the_deals_found_before_are_shown(h: Harness) -> None:
+    anna = h.user(1, "Anna")
+    list_id = await h.new_list(anna, "Mleko")
+    await h.offer("Mleko 1 l")
+    h.matcher.words["Mleko"] = "Mleko"
+    await h.service.set_store(actor=anna, list_id=list_id, store=Store.LIDL, watch=True)
+    await h.service.deals(actor=anna, list_id=list_id)
+    h.tick()
+    await h.lists.add_items(actor=anna, list_id=list_id, titles=["Jajka"])
+    h.matcher.failure = ExtractionError("Gemini answered HTTP 503")
+
+    view = await h.service.deals(actor=anna, list_id=list_id)
+
+    assert view.check_failed
+    assert [o.product for offers in view.offers.values() for o in offers] == ["Mleko 1 l"]
+    assert await h.deals.needs_matching(list_id)
+
+
+async def test_when_the_first_match_fails_there_are_no_deals_to_show(h: Harness) -> None:
+    anna = h.user(1, "Anna")
+    list_id = await h.new_list(anna, "Mleko")
+    await h.offer("Mleko 1 l")
+    await h.service.set_store(actor=anna, list_id=list_id, store=Store.LIDL, watch=True)
+    h.matcher.failure = QuotaExhaustedError("Gemini answered HTTP 429")
+
+    view = await h.service.deals(actor=anna, list_id=list_id)
+
+    assert view.check_failed
+    assert view.offers == {}
+
+
+async def test_an_answer_is_dropped_if_the_stores_changed_while_the_model_thought(
+    h: Harness,
+) -> None:
+    anna = h.user(1, "Anna")
+    list_id = await h.new_list(anna, "Mleko")
+    await h.offer("Mleko Lidl")
+    h.matcher.words["Mleko"] = "Mleko"
+    await h.service.set_store(actor=anna, list_id=list_id, store=Store.LIDL, watch=True)
+
+    async def switch_to_hebe() -> None:
+        await h.service.set_store(actor=anna, list_id=list_id, store=Store.HEBE, watch=True)
+        await h.service.set_store(actor=anna, list_id=list_id, store=Store.LIDL, watch=False)
+
+    h.matcher.meanwhile = switch_to_hebe
+    await h.service.deals(actor=anna, list_id=list_id)
+
+    assert h.deals.matches == {}
+    assert await h.deals.needs_matching(list_id)
+
+
+async def test_an_item_added_while_the_model_thought_is_matched_next_time(h: Harness) -> None:
+    anna = h.user(1, "Anna")
+    list_id = await h.new_list(anna, "Mleko")
+    await h.service.set_store(actor=anna, list_id=list_id, store=Store.LIDL, watch=True)
+    await h.offer("Mleko 1 l")
+
+    async def add_eggs() -> None:
+        h.tick()
+        await h.lists.add_items(actor=anna, list_id=list_id, titles=["Jajka"])
+
+    h.matcher.meanwhile = add_eggs
+    await h.service.deals(actor=anna, list_id=list_id)
+
+    assert await h.deals.needs_matching(list_id)
+
+
+async def test_a_list_without_items_or_offers_is_matched_without_asking_the_model(
+    h: Harness,
+) -> None:
+    anna = h.user(1, "Anna")
+    list_id = await h.new_list(anna)
+    await h.service.set_store(actor=anna, list_id=list_id, store=Store.LIDL, watch=True)
+
+    view = await h.service.deals(actor=anna, list_id=list_id)
+
+    assert h.matcher.calls == []
+    assert view.items == []
+    assert not await h.deals.needs_matching(list_id)
+
+
+async def test_the_daily_job_matches_every_list_that_is_due(h: Harness) -> None:
+    anna = h.user(1, "Anna")
+    due = await h.new_list(anna, "Mleko")
+    also_due = await h.new_list(anna, "Masło")
+    off = await h.new_list(anna, "Chleb")
+    await h.offer("Mleko 1 l")
+    for list_id in (due, also_due):
+        await h.service.set_store(actor=anna, list_id=list_id, store=Store.LIDL, watch=True)
+
+    report = await h.service.match_lists()
+
+    assert report.matched == 2
+    assert [items for items, _ in h.matcher.calls] == [["Mleko"], ["Masło"]]
+    assert await h.deals.lists_needing_matching() == []
+    assert off not in h.deals.matched_at
+
+
+async def test_the_daily_job_reports_a_failed_list_and_stops_at_the_quota(h: Harness) -> None:
+    anna = h.user(1, "Anna")
+    for title in ("Mleko", "Masło"):
+        list_id = await h.new_list(anna, title)
+        await h.service.set_store(actor=anna, list_id=list_id, store=Store.LIDL, watch=True)
+    await h.offer("Mleko 1 l")
+    h.matcher.failure = ExtractionError("Gemini answered HTTP 500")
+
+    failed = await h.service.match_lists()
+    h.matcher.failure = QuotaExhaustedError("Gemini answered HTTP 429")
+    stopped = await h.service.match_lists()
+
+    assert (failed.matched, len(failed.failures)) == (0, 2)
+    assert "Gemini answered HTTP 500" in failed.failures[0]
+    assert stopped.quota_exhausted
+    assert stopped.failures == []
+    assert len(h.matcher.calls) == 3
+
+
+async def test_the_list_marks_items_with_the_cheapest_offer_running_today(h: Harness) -> None:
+    anna = h.user(1, "Anna")
+    list_id = await h.new_list(anna, "Mleko", "Masło", "Jajka")
+    await h.offer("Mleko 1 l", 279)
+    await h.offer("Mleko 2 l", 449)
+    await h.offer(
+        "Masło next week", 399, valid_from=date(2026, 12, 21), valid_until=date(2026, 12, 23)
+    )
+    await h.offer("Jajka 10 szt.", 999)
+    h.matcher.words.update({"Mleko": "Mleko", "Masło": "Masło", "Jajka": "Jajka"})
+    await h.service.set_store(actor=anna, list_id=list_id, store=Store.LIDL, watch=True)
+    await h.service.deals(actor=anna, list_id=list_id)
+    eggs = await h.item(list_id, "Jajka")
+    await h.lists.set_item_completed(actor=anna, item_id=eggs.id, completed=True)
+
+    view = await h.lists.view(actor=anna, list_id=list_id)
+
+    milk = await h.item(list_id, "Mleko")
+    assert view.deal_search
+    assert {item_id: offer.product for item_id, offer in view.deals.items()} == {
+        milk.id: "Mleko 1 l"
+    }
+
+
+async def test_without_deal_search_the_list_has_no_marks(h: Harness) -> None:
+    anna = h.user(1, "Anna")
+    plain = ChecklistService(h.checklists, h.items, h.users, h.uow, clock=h.clock)
+    list_id = await h.new_list(anna, "Mleko")
+
+    view = await plain.view(actor=anna, list_id=list_id)
+
+    assert not view.deal_search
+    assert view.deals == {}
+
+
+async def test_the_cheapest_offer_running_today_is_kept_however_many_match(h: Harness) -> None:
+    anna = h.user(1, "Anna")
+    list_id = await h.new_list(anna, "Mleko")
+    for n in range(MAX_MATCHES_PER_ITEM):
+        await h.offer(f"Mleko drogie {n}", 900 + n)
+    await h.offer(
+        "Mleko next week", 99, valid_from=date(2026, 12, 21), valid_until=date(2026, 12, 23)
+    )
+    await h.offer("Mleko tanie", 249)
+    h.matcher.words["Mleko"] = "Mleko"
+    await h.service.set_store(actor=anna, list_id=list_id, store=Store.LIDL, watch=True)
+
+    view = await h.service.deals(actor=anna, list_id=list_id)
+
+    [offers] = view.offers.values()
+    assert len(offers) == MAX_MATCHES_PER_ITEM
+    assert {o.product for o in offers} >= {"Mleko tanie", "Mleko drogie 0"}
+    assert "Mleko next week" not in {o.product for o in offers}  # running ones come first
+    marks = (await h.lists.view(actor=anna, list_id=list_id)).deals
+    assert [o.product for o in marks.values()] == ["Mleko tanie"]
+
+
+async def test_a_failure_leaves_nothing_uncommitted(h: Harness) -> None:
+    anna = h.user(1, "Anna")
+    list_id = await h.new_list(anna, "Mleko")
+    await h.offer("Mleko 1 l")
+    await h.service.set_store(actor=anna, list_id=list_id, store=Store.LIDL, watch=True)
+    h.matcher.failure = RuntimeError("unexpected")
+
+    with pytest.raises(RuntimeError):
+        await h.service.deals(actor=anna, list_id=list_id)
+
+    assert h.uow.rollbacks == 1
+
+
+async def test_each_user_has_a_daily_allowance_of_matches(h: Harness) -> None:
+    anna, boris = h.user(1, "Anna"), h.user(2, "Boris")
+    list_id = await h.new_list(anna, "Mleko")
+    await h.checklists.add_member(ListMember.editor(list_id=list_id, user_id=boris.id, now=START))
+    await h.offer("Mleko 1 l")
+    await h.service.set_store(actor=anna, list_id=list_id, store=Store.LIDL, watch=True)
+
+    async def change_and_look(actor: User) -> bool:
+        h.tick()
+        await h.lists.add_items(actor=anna, list_id=list_id, titles=[f"item {h.now.second}"])
+        return (await h.service.deals(actor=actor, list_id=list_id)).limit_reached
+
+    assert [await change_and_look(anna) for _ in range(4)] == [False, False, False, True]
+    assert len(h.matcher.calls) == 3
+    assert not await h.service.needs_matching(actor=anna, list_id=list_id)
+
+    assert not await change_and_look(boris)  # an allowance of their own
+
+    h.now += timedelta(days=1)
+    assert not await change_and_look(anna)
+
+
+def test_a_budget_starts_afresh_every_day() -> None:
+    budget = MatchBudget(per_day=1)
+    anna, boris = uuid4(), uuid4()
+
+    assert budget.take(anna, TODAY)
+    assert not budget.take(anna, TODAY)
+    assert not budget.left(anna, TODAY)
+    assert budget.take(boris, TODAY)
+    assert budget.left(anna, TODAY + timedelta(days=1))
+    assert budget.take(anna, TODAY + timedelta(days=1))

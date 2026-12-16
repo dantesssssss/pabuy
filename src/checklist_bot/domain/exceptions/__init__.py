@@ -63,6 +63,14 @@ class MemberNotFoundError(DomainError):
     default_message = "They are no longer a member of this list."
 
 
+class DealsNotAvailableError(DomainError):
+    default_message = "Deal search is for shopping lists."
+
+
+class DealSearchUnavailableError(DomainError):
+    default_message = "Deal search isn't available right now."
+
+
 class InvalidLeafletDataError(DomainError):
     """A leaflet or offer read from a store's leaflet that cannot be stored."""
 
@@ -70,6 +78,8 @@ class InvalidLeafletDataError(DomainError):
 
 
 __all__ = [
+    "DealSearchUnavailableError",
+    "DealsNotAvailableError",
     "DomainError",
     "InvalidInvitationError",
     "InvalidItemTitleError",

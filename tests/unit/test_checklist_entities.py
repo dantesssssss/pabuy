@@ -6,8 +6,9 @@ import pytest
 from checklist_bot.domain.entities import Checklist, ListItem, ListMember
 from checklist_bot.domain.entities.checklist import MAX_LIST_NAME_LENGTH
 from checklist_bot.domain.entities.list_item import MAX_ITEM_TITLE_LENGTH
-from checklist_bot.domain.enums import ListType, MemberRole
+from checklist_bot.domain.enums import ListType, MemberRole, Store
 from checklist_bot.domain.exceptions import (
+    DealsNotAvailableError,
     InvalidItemTitleError,
     InvalidListNameError,
     PermissionDeniedError,
@@ -110,3 +111,23 @@ def test_rename_validates_and_reports_whether_anything_changed() -> None:
     assert (checklist.name, checklist.updated_at) == ("Weekly shop", later)
     with pytest.raises(InvalidListNameError):
         checklist.rename("  ", now=later)
+
+
+def test_a_shopping_list_chooses_the_stores_to_look_for_deals_at() -> None:
+    groceries = make_list("Groceries")
+    later = NOW + timedelta(minutes=1)
+
+    assert groceries.set_deal_stores([Store.LIDL, Store.BIEDRONKA], now=later)
+    assert groceries.deal_stores == {Store.LIDL, Store.BIEDRONKA}
+    assert groceries.updated_at == later
+
+    assert not groceries.set_deal_stores([Store.BIEDRONKA, Store.LIDL], now=NOW)
+    assert groceries.set_deal_stores([], now=later)
+    assert groceries.deal_stores == frozenset()
+
+
+def test_a_to_do_list_has_no_deal_search() -> None:
+    chores = Checklist.create(name="Chores", list_type=ListType.TODO, owner_id=ANNA, now=NOW)
+
+    with pytest.raises(DealsNotAvailableError):
+        chores.set_deal_stores([Store.LIDL], now=NOW)

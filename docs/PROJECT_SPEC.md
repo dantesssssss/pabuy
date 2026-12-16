@@ -40,6 +40,7 @@ Roles are per list: the same person can own one list and edit another.
 | View the list and its items                 | ✅    | ✅     |
 | Add, remove, complete and uncomplete items  | ✅    | ✅     |
 | Rename the list                             | ✅    | ✅     |
+| Choose deal search stores, turn it off      | ✅    | ✅     |
 | Create an invitation link                   | ✅    | ❌     |
 | Remove a member                             | ✅    | ❌     |
 | Leave the list                              | ❌ (must delete instead) | ✅ |
@@ -118,14 +119,20 @@ decorations are left out, even when they are in the same leaflet.
   crossed-out price, promotion, conditions such as a loyalty card, dates), and keeps them
   until they end. A leaflet is read once. **Implemented** (`checklist-bot deals`).
 - **FR-21** Any member of a shopping list can turn deal search on and choose one or more of
-  the five stores, or turn it off. To-do lists have no deal search. *Planned.*
+  the five stores, or turn it off. To-do lists have no deal search. The other members are
+  told, as of a rename. **Implemented.**
 - **FR-22** A list with deal search shows the best current price on each item that has an
   offer, and a **Deals** screen lists every matching offer with its store, price,
-  conditions and last day. Item names in any language match Polish offers. *Planned.*
+  conditions and last day. Item names in any language match Polish offers. **Implemented.**
+  Gemini matches a list's open items with its stores' current offers: every morning after
+  the import for the lists that changed, and when someone opens the Deals screen of a list
+  that changed since. When Gemini cannot be asked, the screen says so and shows the deals
+  found before. Each user may have lists matched from the bot 20 times a day, to spare the
+  server's free Gemini quota; the morning run is not limited.
 - **FR-23** When new leaflets bring offers for a list's open items, its members get one
   message about them. *Planned.*
 - **FR-24** Without a Gemini API key on the server, deal search is off and the bot shows
-  nothing about it. **Implemented** for the import.
+  nothing about it. **Implemented.**
 
 ## 4. Use cases
 
@@ -142,6 +149,7 @@ decorations are left out, even when they are in the same leaflet.
 | UC-9  | See others' changes | Member | Another member ticks an item, and this member's view updates or they get a notice. |
 | UC-10 | Delete a list | Owner | **✏️ Edit** → **🗑 Delete list**, then confirms. The bot deletes the list for everyone. **Implemented.** |
 | UC-11 | Manage members | Owner | **👥 Members**, then **❌ Remove** and confirm. The removed member is told. Editors see **🚪 Leave list** instead. **Implemented.** |
+| UC-12 | Find deals | Member | On a shopping list, **🏷 Find deals**, then ticks stores. Items on offer get a 🏷 with the price; **🏷 Deals** lists the offers. **Implemented.** |
 
 ### Telegram constraint that shapes UC-7, UC-8 and UC-9
 
@@ -165,10 +173,10 @@ A bot cannot start a private conversation. It can only message users who have pr
   of them chose (see TELEGRAM_INTEGRATION.md §4), and members acting at the same moment
   cannot push a list past its caps (DATABASE.md §5).
 - **Privacy:** the bot stores only the data it needs: Telegram ID, first name and
-  username, plus list content. Deal search sends leaflet pages to Google Gemini; once
-  lists can watch stores (FR-21), the item names of those lists will go to Gemini too, to
-  match them with offers, and the stores screen will say so. On Gemini's free tier, Google
-  may use what it receives to improve its products.
+  username, plus list content. Deal search sends leaflet pages to Google Gemini, and the
+  open item names of lists that watch stores, to match them with offers; the stores screen
+  says so before anyone picks a store. No user names or IDs go with them. On Gemini's free
+  tier, Google may use what it receives to improve its products.
 - **Security:** invitation tokens are unguessable, expiring and single-use. Every action
   checks membership; callback data is never trusted on its own.
 - **Operability:** configuration comes from environment variables; logs go to stderr. On a

@@ -56,6 +56,7 @@ outer middlewares → router filters → inner middlewares → handler
   | `start.py` | `/start` without a payload. |
   | `lists.py` | `/lists`, `/newlist`, the name while creating or renaming a list, and the list buttons. |
   | `members.py` | The members screen: remove a member, leave a list. |
+  | `deals.py` | Deal search: the stores screen and the Deals screen of a shopping list. Included even without a Gemini key, to refuse buttons left from before. |
   | `items.py` | Item buttons, and **any other plain text**, which adds items. Must stay last. |
 
 - **Filters:** `CommandStart()`, `Command("lists")`, `F.text`, FSM states, and
@@ -140,6 +141,22 @@ With "Show done":
 [ ☑ Eggs · @anna  ]   the completer's name only on shared lists
 [ ☑ Jam           ]
 [ 🙈 Hide done ] [ 🧹 Clear done ]
+
+Deal search, on shopping lists when the server has a Gemini key:
+[ ☐ Milk · 🏷 2,79 zł ]   the cheapest offer running today
+[ ☐ Bread             ]
+[ 🏷 Deals (1) ]          "🏷 Find deals" until stores are chosen
+[ ✏️ Edit ] [ 👥 Members ] [ ⬅️ Lists ]
+
+Stores screen:                     Deals screen:
+🏷 Deal search for 🛒 Groceries     🏷 Deals for 🛒 Groceries
+Pick the stores you shop at…       At Lidl, Biedronka
+(item names go to Google Gemini)   Milk
+[ ✅ Lidl      ]                    • Lidl: Mleko 1 l — 2,79 zł (was 3,79 zł), until Sun 20.12
+[ ✅ Biedronka ]                    No deals for Bread.
+[ ⬜ Auchan    ] … Rossmann, Hebe   [ ⚙️ Stores ] [ ⬅️ Back ]
+[ 🏷 Show deals ] [ 🚫 Turn off ]
+[ ⬅️ Back ]
 ```
 
 - Item titles live in the buttons, not in the message text, so a list never approaches the
@@ -154,6 +171,11 @@ With "Show done":
   | List | 50 open items (`MAX_ACTIVE_ITEMS`) + 20 completed (`MAX_DONE_SHOWN`, most recent) + 5 controls |
   | Edit mode | 50 open + 20 completed + Rename + Delete list + Done |
   | Members | Invite + 9 editors (`MAX_MEMBERS_PER_LIST` is 10) + Back |
+  | Stores | 5 stores + Show deals + Turn off + Back |
+
+  The Deals screen puts offers in the message text, so it is the one screen that could
+  pass 4096 characters: it shows at most 3 offers per item, shortens long product names,
+  and stops near 3600 characters with "…and deals for N more items".
 
   Completed items are hidden by default and are not capped, so only the most recently
   completed get buttons; the text then says so, and 🧹 Clear done stays reachable.
@@ -190,6 +212,10 @@ Tapping a callback button sends a `callback_query` carrying the button's `callba
   | `LeaveList` | `ml` | `list_id`, `confirmed` | 37 bytes |
   | `AcceptInvitation` | `ia` | `token` | 46 bytes |
   | `DeclineInvitation` | `ix` | none | 2 bytes |
+  | `ShowDeals` | `dv` | `list_id` | 35 bytes |
+  | `DealStores` | `ds` | `list_id` | 35 bytes |
+  | `SetDealStore` | `dw` | `list_id`, `store`, `watch` | 47 bytes |
+  | `TurnOffDeals` | `dx` | `list_id` | 35 bytes |
 
   `RemoveMember` names the member by Telegram ID (at most 16 digits) because a second UUID
   would not fit; the service looks the user up and checks they are a member of that list.
@@ -206,7 +232,14 @@ Tapping a callback button sends a `callback_query` carrying the button's `callba
   changes nothing, and the first keeps the credit.
 - **Always answer.** Call `callback.answer()` on every path, including errors. Until then
   the client shows a progress indicator. Handlers answer after rendering; the error
-  handlers answer with an alert (§2 "Errors").
+  handlers answer with an alert (§2 "Errors"). The exception is **🏷 Deals** on a list
+  that changed since it was last matched: asking Gemini takes seconds, so the handler
+  answers first ("🔎 Looking for deals…"), shows that text in the message, and replaces it
+  with the Deals screen when the answer comes. Gemini failing is no error: the Deals screen
+  says so and shows the deals found before. Any other error replaces "Looking for deals…"
+  in the message, since the tap can no longer get an alert. The **⬅️ Back** button on that
+  screen is handled once the search ends (one update per user at a time), and stays a way
+  back should the bot restart meanwhile.
 - **Untrusted input.** Telegram warns that a modified client can send arbitrary
   `callback_data`. The handler passes the IDs to a service, which checks that the user is
   a member of the item's list before changing anything. Never rely on "the button was only

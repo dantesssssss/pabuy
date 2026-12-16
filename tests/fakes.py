@@ -4,7 +4,7 @@ Repositories store copies, so a mutated entity is only "saved" through an explic
 as with the real ones.
 """
 
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from dataclasses import replace
 from datetime import date, datetime
 from uuid import UUID
@@ -19,15 +19,20 @@ from checklist_bot.domain.entities import (
     Offer,
     User,
 )
+from checklist_bot.domain.entities.deals import cheapest_first
 from checklist_bot.domain.enums import Store
 
 
 class FakeUnitOfWork:
     def __init__(self) -> None:
         self.commits = 0
+        self.rollbacks = 0
 
     async def commit(self) -> None:
         self.commits += 1
+
+    async def rollback(self) -> None:
+        self.rollbacks += 1
 
 
 class FakeUserRepository:
@@ -173,9 +178,19 @@ class FakeInvitationRepository:
 
 
 class FakeDealRepository:
-    def __init__(self) -> None:
+    """Matching needs the lists and items, as the real one reads their tables."""
+
+    def __init__(
+        self,
+        checklists: FakeChecklistRepository | None = None,
+        items: FakeItemRepository | None = None,
+    ) -> None:
+        self._items = items or FakeItemRepository()
+        self._checklists = checklists or FakeChecklistRepository(self._items)
         self.leaflets: dict[UUID, Leaflet] = {}
         self.offers: dict[UUID, Offer] = {}
+        self.matches: dict[UUID, list[UUID]] = {}  # item ID to offer IDs
+        self.matched_at: dict[UUID, datetime | None] = {}
 
     async def leaflets_of(self, store: Store) -> dict[str, Leaflet]:
         return {
@@ -217,3 +232,76 @@ class FakeDealRepository:
     def saved_offers(self, source_id: str) -> list[Offer]:
         leaflet_id = self.leaflet(source_id).id
         return [offer for offer in self.offers.values() if offer.leaflet_id == leaflet_id]
+
+    async def current_offers(self, stores: Collection[Store], *, today: date) -> list[Offer]:
+        return [
+            replace(o) for o in self.offers.values() if o.store in stores and o.valid_until >= today
+        ]
+
+    async def matched_offers(self, list_id: UUID, *, today: date) -> dict[UUID, list[Offer]]:
+        found: dict[UUID, list[Offer]] = {}
+        for item in await self._items.for_list(list_id):
+            offers = [self.offers[o] for o in self.matches.get(item.id, []) if o in self.offers]
+            running = [replace(o) for o in offers if o.valid_until >= today]
+            if running:
+                found[item.id] = cheapest_first(running)
+        return found
+
+    async def replace_matches(
+        self, list_id: UUID, matches: Mapping[UUID, Sequence[UUID]], *, matched_at: datetime
+    ) -> None:
+        await self.forget_matches(list_id)
+        items = {item.id for item in await self._items.for_list(list_id)}
+        for item_id, offer_ids in matches.items():
+            kept = [o for o in dict.fromkeys(offer_ids) if o in self.offers]
+            if item_id in items and kept:
+                self.matches[item_id] = kept
+        self.matched_at[list_id] = matched_at
+
+    async def forget_matches(self, list_id: UUID) -> None:
+        for item in await self._items.for_list(list_id):
+            self.matches.pop(item.id, None)
+        self.matched_at[list_id] = None
+
+    async def needs_matching(self, list_id: UUID) -> bool:
+        checklist = self._checklists.lists.get(list_id)
+        if checklist is None or not checklist.deal_stores:
+            return False
+        matched_at = self.matched_at.get(list_id)
+        if matched_at is None:
+            return True
+        items = await self._items.for_list(list_id)
+        return any(not item.is_completed and item.updated_at > matched_at for item in items) or any(
+            leaflet.store in checklist.deal_stores and leaflet.updated_at > matched_at
+            for leaflet in self.leaflets.values()
+        )
+
+    async def lists_needing_matching(self) -> list[UUID]:
+        return [list_id for list_id in self._checklists.lists if await self.needs_matching(list_id)]
+
+
+class FakeItemMatcher:
+    """Matches an item with the offers whose product starts with a word planted for it."""
+
+    def __init__(self) -> None:
+        self.words: dict[str, str] = {}  # item title to the first word of its products
+        self.calls: list[tuple[list[str], list[str]]] = []
+        self.failure: Exception | None = None
+        # Runs while the model "thinks", to change the list meanwhile.
+        self.meanwhile: Callable[[], Awaitable[None]] | None = None
+
+    async def match(
+        self, items: Sequence[ListItem], offers: Sequence[Offer]
+    ) -> dict[UUID, list[UUID]]:
+        self.calls.append(([i.title for i in items], [o.product for o in offers]))
+        if self.meanwhile is not None:
+            await self.meanwhile()
+        if self.failure is not None:
+            raise self.failure
+        found: dict[UUID, list[UUID]] = {}
+        for item in items:
+            word = self.words.get(item.title)
+            ids = [o.id for o in offers if word and o.product.startswith(word)]
+            if ids:
+                found[item.id] = ids
+        return found

@@ -4,7 +4,7 @@ Repositories work with domain entities and read models only. They write within t
 caller's transaction and never commit; services commit through ``UnitOfWork``.
 """
 
-from collections.abc import Sequence
+from collections.abc import Collection, Mapping, Sequence
 from datetime import date, datetime
 from typing import Protocol
 from uuid import UUID
@@ -52,7 +52,7 @@ class ChecklistRepository(Protocol):
         """
         ...
 
-    async def update(self, checklist: Checklist) -> None:
+    async def update(self, checklist: Checklist) -> None:  # name, deal stores, updated_at
         """Persist the list's name and ``updated_at``."""
         ...
 
@@ -141,4 +141,35 @@ class DealRepository(Protocol):
 
         Their offers go with them. Returns how many leaflets were deleted.
         """
+        ...
+
+    async def current_offers(self, stores: Collection[Store], *, today: date) -> list[Offer]:
+        """The stores' offers that have not ended by ``today``: running and upcoming."""
+        ...
+
+    async def matched_offers(self, list_id: UUID, *, today: date) -> dict[UUID, list[Offer]]:
+        """The offers matched with the list's items that have not ended, by item ID, cheapest
+        first."""
+        ...
+
+    async def replace_matches(
+        self, list_id: UUID, matches: Mapping[UUID, Sequence[UUID]], *, matched_at: datetime
+    ) -> None:
+        """Make ``matches`` (item ID to offer IDs) the list's matches, as of ``matched_at``.
+
+        Items and offers deleted meanwhile are left out.
+        """
+        ...
+
+    async def forget_matches(self, list_id: UUID) -> None:
+        """Drop the list's matches and mark it as never matched (its stores changed)."""
+        ...
+
+    async def needs_matching(self, list_id: UUID) -> bool:
+        """Whether the list watches stores and was not matched since it was set up, since an
+        open item changed, or since one of its stores' leaflets got offers."""
+        ...
+
+    async def lists_needing_matching(self) -> list[UUID]:
+        """Every list for which ``needs_matching`` holds."""
         ...

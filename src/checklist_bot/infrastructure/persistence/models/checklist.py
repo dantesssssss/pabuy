@@ -23,6 +23,9 @@ class ChecklistModel(Base):
     owner_id: Mapped[UUID] = mapped_column(ForeignKey("users.id", ondelete="RESTRICT"))
     created_at: Mapped[datetime] = mapped_column(UtcDateTime)
     updated_at: Mapped[datetime] = mapped_column(UtcDateTime)
+    # Deal search: when the list's items were last matched with offers; NULL when they never
+    # were since its stores were chosen.
+    deals_matched_at: Mapped[datetime | None] = mapped_column(UtcDateTime)
 
 
 _OWNER_ROLE = text("role = 'OWNER'")

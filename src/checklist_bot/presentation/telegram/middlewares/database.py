@@ -7,12 +7,17 @@ from aiogram import BaseMiddleware
 from aiogram.types import TelegramObject
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from checklist_bot.application.interfaces.deals import ItemMatcher
 from checklist_bot.application.services.checklist_service import ChecklistService
+from checklist_bot.application.services.deal_service import DealService, MatchBudget
 from checklist_bot.application.services.membership_service import MembershipService
 from checklist_bot.application.services.user_service import UserService
 from checklist_bot.infrastructure.persistence.repositories.checklist_repository import (
     SqlAlchemyChecklistRepository,
     SqlAlchemyItemRepository,
+)
+from checklist_bot.infrastructure.persistence.repositories.deal_repository import (
+    SqlAlchemyDealRepository,
 )
 from checklist_bot.infrastructure.persistence.repositories.invitation_repository import (
     SqlAlchemyInvitationRepository,
@@ -29,10 +34,20 @@ class DatabaseMiddleware(BaseMiddleware):
     Services commit their own changes through the unit of work, before the handler talks to
     Telegram. Anything left uncommitted is rolled back when the session closes. Services are
     passed to later middlewares and handlers by name (``user_service``, ...).
+
+    Without an ``item_matcher`` the server has no deal search: ``deal_service`` is None.
+    ``match_budget`` outlives updates, like the middleware, to count each user's matches.
     """
 
-    def __init__(self, session_factory: async_sessionmaker[AsyncSession]) -> None:
+    def __init__(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        item_matcher: ItemMatcher | None = None,
+        match_budget: MatchBudget | None = None,
+    ) -> None:
         self._session_factory = session_factory
+        self._item_matcher = item_matcher
+        self._match_budget = match_budget or MatchBudget()
 
     async def __call__(
         self,
@@ -45,9 +60,21 @@ class DatabaseMiddleware(BaseMiddleware):
             users = SqlAlchemyUserRepository(session)
             data["user_service"] = UserService(users, uow)
             checklists = SqlAlchemyChecklistRepository(session)
-            data["checklist_service"] = ChecklistService(
-                checklists, SqlAlchemyItemRepository(session), users, uow
-            )
+            items = SqlAlchemyItemRepository(session)
+            deals: SqlAlchemyDealRepository | None = None
+            data["deal_service"] = None
+            if self._item_matcher is not None:
+                deals = SqlAlchemyDealRepository(session)
+                data["deal_service"] = DealService(
+                    checklists,
+                    items,
+                    deals,
+                    users,
+                    uow,
+                    matcher=self._item_matcher,
+                    budget=self._match_budget,
+                )
+            data["checklist_service"] = ChecklistService(checklists, items, users, uow, deals=deals)
             data["membership_service"] = MembershipService(
                 checklists, SqlAlchemyInvitationRepository(session), users, uow
             )
