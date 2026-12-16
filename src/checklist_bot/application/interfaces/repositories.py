@@ -133,7 +133,11 @@ class DealRepository(Protocol):
     async def offers_of(self, leaflet_id: UUID) -> list[Offer]: ...
 
     async def save_leaflet(self, leaflet: Leaflet, offers: Sequence[Offer]) -> None:
-        """Add the leaflet, or save how far it has been read, together with new offers."""
+        """Add the leaflet, or save how far it has been read, together with new offers.
+
+        The offers count as saved at the leaflet's ``updated_at``: new-deal messages are
+        about offers saved after a list's members were last told.
+        """
         ...
 
     async def delete_expired(self, *, before: date) -> int:
@@ -172,4 +176,21 @@ class DealRepository(Protocol):
 
     async def lists_needing_matching(self) -> list[UUID]:
         """Every list for which ``needs_matching`` holds."""
+        ...
+
+    async def lists_to_tell(self) -> list[UUID]:
+        """Lists whose members can be told about new deals: they watch stores and are
+        matched, so that ``new_deals`` covers every offer saved so far."""
+        ...
+
+    async def new_deals(self, list_id: UUID, *, today: date) -> dict[UUID, list[Offer]]:
+        """Like ``matched_offers``, only offers saved after the list's members were last
+        told about their store's offers (``set_notified_at``)."""
+        ...
+
+    async def set_notified_at(
+        self, list_id: UUID, at: datetime, *, stores: Collection[Store] | None = None
+    ) -> None:
+        """The list's members know of the deals in offers saved up to ``at`` by ``stores``
+        (by default every store the list watches)."""
         ...

@@ -73,6 +73,7 @@ class SqlAlchemyDealRepository:
                 valid_from=offer.valid_from,
                 valid_until=offer.valid_until,
                 page=offer.page,
+                imported_at=leaflet.updated_at,
             )
             for offer in offers
         )
@@ -97,16 +98,27 @@ class SqlAlchemyDealRepository:
         return [_offer(row) for row in rows]
 
     async def matched_offers(self, list_id: UUID, *, today: date) -> dict[UUID, list[Offer]]:
-        rows = await self._session.execute(
-            select(ItemDealModel.item_id, OfferModel)
-            .join(OfferModel, OfferModel.id == ItemDealModel.offer_id)
-            .join(ListItemModel, ListItemModel.id == ItemDealModel.item_id)
-            .where(ListItemModel.list_id == list_id, OfferModel.valid_until >= today)
+        return await self._matched(list_id, today=today)
+
+    async def new_deals(self, list_id: UUID, *, today: date) -> dict[UUID, list[Offer]]:
+        return await self._matched(list_id, today=today, new_only=True)
+
+    async def lists_to_tell(self) -> list[UUID]:
+        watched = exists().where(ListDealStoreModel.list_id == ChecklistModel.id)
+        rows = await self._session.scalars(
+            select(ChecklistModel.id)
+            .where(watched, ChecklistModel.deals_matched_at.is_not(None), ~_needs_matching())
+            .order_by(ChecklistModel.id)
         )
-        by_item: dict[UUID, list[Offer]] = defaultdict(list)
-        for item_id, offer in rows:
-            by_item[item_id].append(_offer(offer))
-        return {item_id: cheapest_first(offers) for item_id, offers in by_item.items()}
+        return list(rows)
+
+    async def set_notified_at(
+        self, list_id: UUID, at: datetime, *, stores: Collection[Store] | None = None
+    ) -> None:
+        query = update(ListDealStoreModel).where(ListDealStoreModel.list_id == list_id)
+        if stores is not None:
+            query = query.where(ListDealStoreModel.store.in_(stores))
+        await self._session.execute(query.values(notified_at=at))
 
     async def replace_matches(
         self, list_id: UUID, matches: Mapping[UUID, Sequence[UUID]], *, matched_at: datetime
@@ -154,6 +166,35 @@ class SqlAlchemyDealRepository:
         await self._session.execute(
             delete(ItemDealModel).where(ItemDealModel.item_id.in_(list_items))
         )
+
+    async def _matched(
+        self,
+        list_id: UUID,
+        *,
+        today: date,
+        new_only: bool = False,
+    ) -> dict[UUID, list[Offer]]:
+        """The matched offers of the list's items that have not ended, cheapest first; with
+        ``new_only``, those saved after the members were told about their store's offers."""
+        query = (
+            select(ItemDealModel.item_id, OfferModel)
+            .join(OfferModel, OfferModel.id == ItemDealModel.offer_id)
+            .join(ListItemModel, ListItemModel.id == ItemDealModel.item_id)
+            .where(ListItemModel.list_id == list_id, OfferModel.valid_until >= today)
+        )
+        if new_only:
+            # A NULL notified_at compares as unknown: no news yet.
+            query = query.join(
+                ListDealStoreModel,
+                and_(
+                    ListDealStoreModel.list_id == list_id,
+                    ListDealStoreModel.store == OfferModel.store,
+                ),
+            ).where(OfferModel.imported_at > ListDealStoreModel.notified_at)
+        by_item: dict[UUID, list[Offer]] = defaultdict(list)
+        for item_id, offer in await self._session.execute(query):
+            by_item[item_id].append(_offer(offer))
+        return {item_id: cheapest_first(offers) for item_id, offers in by_item.items()}
 
     async def _set_matched_at(self, list_id: UUID, matched_at: datetime | None) -> None:
         await self._session.execute(

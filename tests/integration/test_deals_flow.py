@@ -9,12 +9,22 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from bot_harness import ANNA, BORIS, BotHarness, Calls
 from checklist_bot.application.interfaces.deals import ExtractionError
+from checklist_bot.application.services.deal_service import DealService
 from checklist_bot.domain.entities import Leaflet, Offer
 from checklist_bot.domain.entities.deals import store_date
 from checklist_bot.domain.enums import Store
+from checklist_bot.infrastructure.persistence.repositories.checklist_repository import (
+    SqlAlchemyChecklistRepository,
+    SqlAlchemyItemRepository,
+)
 from checklist_bot.infrastructure.persistence.repositories.deal_repository import (
     SqlAlchemyDealRepository,
 )
+from checklist_bot.infrastructure.persistence.repositories.user_repository import (
+    SqlAlchemyUserRepository,
+)
+from checklist_bot.infrastructure.persistence.unit_of_work import SqlAlchemyUnitOfWork
+from checklist_bot.presentation.telegram.deal_notices import send_deal_notices
 from checklist_bot.presentation.telegram.handlers.errors import GENERIC_ERROR
 from checklist_bot.presentation.telegram.keyboards.checklists import DealStores, ShowMembers
 from fakes import FakeItemMatcher
@@ -212,3 +222,58 @@ async def test_an_unexpected_failure_replaces_the_waiting_screen(
     assert anna.latest_text() == GENERIC_ERROR
     await anna.tap("⬅️ Back")
     assert "☐ Mleko" in anna.labels()
+
+
+async def morning_job(
+    session_factory: SessionFactory, matcher: FakeItemMatcher, bot: BotHarness
+) -> None:
+    """What ``checklist-bot deals`` does after importing, with ``bot``'s Telegram."""
+    async with session_factory() as session:
+        service = DealService(
+            SqlAlchemyChecklistRepository(session),
+            SqlAlchemyItemRepository(session),
+            SqlAlchemyDealRepository(session),
+            SqlAlchemyUserRepository(session),
+            SqlAlchemyUnitOfWork(session),
+            matcher=matcher,
+        )
+        await service.match_lists()
+        notices = await service.new_deal_notices()
+    await send_deal_notices(bot.bot, notices)
+
+
+async def test_members_get_a_message_about_new_deals(session_factory: SessionFactory) -> None:
+    matcher = FakeItemMatcher()
+    matcher.words.update({"Mleko": "Mleko", "Kawa": "Kawa"})
+    anna = BotHarness(session_factory, item_matcher=matcher)
+    await import_offers(session_factory, ("Mleko stare", 249))
+    await groceries(anna, "Mleko", "Kawa")
+    boris = BotHarness(session_factory, BORIS, alongside=anna)
+    await anna.tap("👥 Members")
+    [link] = [c for c in await anna.tap("🔗 Invite someone") if isinstance(c, SendMessage)]
+    token = re.search(r"\?start=([\w-]+)", link.text)
+    assert token
+    await boris.send(f"/start {token.group(1)}")
+    await boris.tap("✅ Join")
+    await anna.send("/lists")
+    await anna.tap("🛒 Groceries · 0/2")
+    await anna.tap("🏷 Find deals")
+    await anna.tap("⬜ Lidl")
+
+    await import_offers(session_factory, ("Mleko UHT 1 l", 279), ("Kawa ziarnista", 2499))
+    await morning_job(session_factory, matcher, anna)
+
+    news = (
+        "🏷 New deals for 🛒 <b>Groceries</b>\n<b>Mleko</b> · Lidl: Mleko UHT 1 l — <b>2,79 zł</b>"
+    )
+    assert anna.sent_to(BORIS)[-1].startswith(news)
+    assert "Mleko stare" not in anna.sent_to(BORIS)[-1]  # known before deal search began
+    assert "<b>Kawa</b> · Lidl: Kawa ziarnista — <b>24,99 zł</b>" in anna.latest_text()
+
+    await anna.tap("🏷 Show deals")
+    assert anna.latest_text().startswith("🏷 <b>Deals</b> for 🛒 <b>Groceries</b>")
+
+    # The next morning brings nothing new: nobody hears anything.
+    told = len(anna.sent_to(BORIS))
+    await morning_job(session_factory, matcher, anna)
+    assert len(anna.sent_to(BORIS)) == told

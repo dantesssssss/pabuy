@@ -60,6 +60,13 @@ def deals_keyboard(checklist: Checklist) -> InlineKeyboardMarkup:
     return builder.as_markup()
 
 
+def notice_keyboard(list_id: UUID) -> InlineKeyboardMarkup:
+    """Under a new-deals message."""
+    builder = InlineKeyboardBuilder()
+    builder.button(text="🏷 Show deals", callback_data=ShowDeals(list_id=list_id))
+    return builder.as_markup()
+
+
 def back_keyboard(list_id: UUID) -> InlineKeyboardMarkup:
     """While deals are being looked for, or after that failed. A tap during the search is
     handled when it ends (one update per user at a time), and should the bot restart

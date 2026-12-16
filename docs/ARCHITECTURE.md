@@ -34,6 +34,7 @@ src/checklist_bot/
 │       ├── texts.py         message text, with user input escaped
 │       ├── messaging.py     edit_or_send; notify (best-effort notices to other members)
 │       ├── digests.py       ChangeDigests: one edited message per member, list and author
+│       ├── deal_notices.py  new-deal messages, sent by the daily job
 │       └── active_list.py   the list plain text adds to (FSM data)
 ├── application/         use cases
 │   ├── interfaces/
@@ -47,7 +48,8 @@ src/checklist_bot/
 │       ├── checklist_service.py   ChecklistService: lists and items
 │       ├── membership_service.py  MembershipService: invitations, joining, leaving, removing
 │       ├── leaflet_import_service.py  LeafletImportService: the daily leaflet import
-│       ├── deal_service.py        DealService: a list's stores, matching items with offers
+│       ├── deal_service.py        DealService: a list's stores, matching items with
+│       │                          offers, new-deal messages
 │       └── access.py              membership checks and the list cap, shared by services
 ├── domain/              business concepts and rules, framework-free
 │   ├── entities/            User, Checklist, ListMember, ListItem, Invitation, Leaflet, Offer
@@ -72,7 +74,7 @@ src/checklist_bot/
 | **Application** | One service method per use case: loads entities through repository protocols, asks the domain to perform the change, persists it. Defines the protocols it needs in `interfaces/`. | Domain | aiogram, SQLAlchemy, infrastructure, presentation |
 | **Infrastructure** | SQLAlchemy models, repositories mapping models ↔ entities, the engine, migrations. | Domain, application (to implement its protocols), config | aiogram, presentation |
 | **Presentation** | aiogram routers, filters, keyboards, message text, middlewares. Translates Telegram updates into service calls and results into messages. | Application, domain (enums, exceptions); middlewares and `dispatcher.py` may also import infrastructure for wiring | In `handlers/`: SQLAlchemy, infrastructure |
-| **Composition root** (`main.py`) | Loads settings, creates the engine, bot and dispatcher (with a Gemini item matcher when a key is set), starts polling, disposes resources. For `checklist-bot deals` it builds the leaflet import and the list matching instead and runs them once. | Everything | n/a |
+| **Composition root** (`main.py`) | Loads settings, creates the engine, bot and dispatcher (with a Gemini item matcher when a key is set), starts polling, disposes resources. For `checklist-bot deals` it builds the leaflet import and the list matching instead, runs them once, and then sends the new-deal messages through a bot of its own. | Everything | n/a |
 
 `tests/unit/test_architecture.py` checks the "must not import" column statically on every
 test run.
@@ -251,9 +253,10 @@ there is no need for a container. A service that no update uses, such as
 | `gemini-3.5-flash-lite`, low thinking, four pages per request; groceries only. | Measured in the spike: as accurate as `gemini-3.8-flash` on real leaflets, but about 6 seconds a request instead of 108. The user wants groceries only, no tech. A `category` field in the answer's schema keeps electronics, tools and clothes out, and a leaflet whose first three requests find no groceries is abandoned, because Lidl's weekly non-food catalogue alone has 68 pages. |
 | Leaflet validity is stored as `DATE` and compared with today's date in Europe/Warsaw (`store_date`), an exception to "timestamps in UTC". | Leaflets print Polish calendar days ("od 14.12 do 16.12"), not instants. Converting them to UTC would shift a day's end by one or two hours. |
 | Gemini matches a whole list in one request: its open items, numbered, against its stores' current offers, numbered (`GeminiItemMatcher`). The answer is numbers, and numbers outside the lists sent are dropped. | Item names are short, misspelt and in any language ("молоко" must find "Mleko UHT"), which keyword search cannot do. A list and a week of a store's offers fit one request (about 20 tokens an offer; more than 1 200 offers are sent in parts), answered in about 2.5 seconds. Numbers keep the answer small and mean a confused answer can only match too little, never an offer that was not sent. |
-| Matching happens when a list changed since it was last matched: in the morning job after the import, and when someone opens the Deals screen. Not on every new item. Each item keeps its 8 best matches: those running today, cheapest first, then later ones. | Gemini is called only when someone looks, or once a day, which keeps a list of fifty items within the free tier and keeps adding items instant. The 🏷 marks on items show the last match until then. "Changed" is computed from timestamps (`DATABASE.md` "When a list is matched again"), so nothing has to remember to mark a list. |
+| Matching happens when a list changed since it was last matched: in the morning job after the import, and when someone opens the Deals screen. Not on every new item. Each item keeps its 8 cheapest matches running today and its 8 cheapest starting later. | Gemini is called only when someone looks, or once a day, which keeps a list of fifty items within the free tier and keeps adding items instant. The 🏷 marks on items show the last match until then. "Changed" is computed from timestamps (`DATABASE.md` "When a list is matched again"), so nothing has to remember to mark a list. |
 | The bot answers the Deals tap before asking Gemini, and asks with 2 attempts, a 30-second timeout and no retry when Gemini asks for a wait of over 10 seconds, instead of the job's 8 attempts, 5 minutes and waits of up to 2 minutes. Requests share one client, which spaces them, but nobody waits behind another's wait to retry. | Telegram gives up on an unanswered tap after a few seconds. Someone is waiting, so a failure shows the deals found before with a note, instead of retrying for minutes. |
 | Each user may have lists matched from the bot 20 times a day (`MatchBudget`, in memory); past that the Deals screen shows the deals found before. The morning job has no limit. | Every match spends the server's free-tier quota, which the morning import needs too, and anyone can start the bot. A count in memory is enough: a restart only grants one more day's allowance. |
+| New-deal messages are sent by the morning job, after matching, with a `Bot` of its own; what is new comes from when each offer was saved (`offers.imported_at`) and up to when each list's members were told about each of its stores (`list_deal_stores.notified_at`). | The job is what brings new offers, once a day, so the bot process needs no timer. Timestamps, rather than "offers imported in this run", keep offers that a run saved but could not match (Gemini's quota ran out) for a later run's message instead of losing them, and choosing a store does not announce the offers already there. Per store, so choosing another store does not count the others' untold news as told. |
 
 ## 7. Deviations from the originally proposed structure
 

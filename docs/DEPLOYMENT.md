@@ -40,7 +40,8 @@ deploys are fetched from GitHub, never pushed to the server (§4).
 leaflets of Lidl, Biedronka, Auchan, Rossmann and Hebe from `www.gazetkowo.pl` (page images
 from `cdn1.promotons.com`), has Gemini read their grocery offers
 (`generativelanguage.googleapis.com`), stores them in the same database, matches the
-shopping lists that changed with them, and exits. It needs `GEMINI_API_KEY`; without one
+shopping lists that changed with them, messages their members about new deals through the
+bot's token (`api.telegram.org`), and exits. It needs `GEMINI_API_KEY`; without one
 it logs "Deal search is off" and does nothing. A missed run (the VM was off) runs at the
 next boot. If a store, a leaflet or a list cannot be done, the job still does the rest,
 then fails, which sends an alert (§7). Running out of the free tier's daily Gemini quota is
@@ -351,6 +352,7 @@ journalctl -u 'checklist-bot-alert@*' -n 5     # what the alert did
 | `update.sh` says to run it as the admin user | Run it without `sudo`; it calls `sudo` itself where needed. |
 | The leaflet import failed, or imported nothing | `journalctl -u checklist-bot-deals --since today` says why, one line per store or leaflet: gazetkowo.pl unreachable or changed ("no leaflet list", "no page list": the site's layout changed and `infrastructure/deals/gazetkowo.py` needs updating), or Gemini refusing ("HTTP 400 … API key not valid": check `GEMINI_API_KEY`). "HTTP 503 … high demand": the free tier was overloaded for minutes on end, nothing to fix; what was read is kept and the next morning reads on. "Deal search is off": no key is set. "stopped at Gemini's daily quota" is expected while the first import catches up. No `checklist-bot-deals.timer` in `systemctl list-timers`: run `update.sh HEAD` once (§4). |
 | A list says "Couldn't look for new deals just now" | Gemini did not answer the bot within two tries. `journalctl -u checklist-bot --since today` shows "Could not match list … with offers" and Google's reason. Usually a busy free tier ("HTTP 503") or its daily quota ("HTTP 429"), which pass; "Matching failed" lines from the morning job mean the same. No 🏷 buttons at all: the bot started without `GEMINI_API_KEY` ("deal search off" in its first log lines). |
+| No message about new deals | Expected unless that morning's leaflets brought offers for open items of a list that watches stores; offers already there when a store was chosen are never announced. `journalctl -u checklist-bot-deals --since today` ends with "Told members of N lists about new deals". A list matched with errors ("Matching failed") is told on a later run. A member who blocked the bot is skipped ("Could not notify user"). |
 | A failure sent no alert | `journalctl -u 'checklist-bot-alert@*'` says why: `ALERT_CHAT_ID` not set, Telegram unreachable, or "chat not found" (that person never pressed Start in the bot). |
 
 ## 10. Why systemd and not Docker

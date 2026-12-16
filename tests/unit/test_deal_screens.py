@@ -3,13 +3,18 @@
 from datetime import UTC, date, datetime
 from uuid import uuid4
 
-from checklist_bot.application.read_models import DealsView
+from checklist_bot.application.read_models import DealNotice, DealsView
 from checklist_bot.domain.entities import MAX_ACTIVE_ITEMS, Checklist, Leaflet, ListItem, Offer
 from checklist_bot.domain.entities.list_item import MAX_ITEM_TITLE_LENGTH
 from checklist_bot.domain.enums import ListType, Store
 from checklist_bot.presentation.telegram.keyboards.checklists import DealStores, ShowDeals
 from checklist_bot.presentation.telegram.keyboards.deals import SetDealStore, TurnOffDeals
-from checklist_bot.presentation.telegram.texts import deals_text, price_text
+from checklist_bot.presentation.telegram.texts import (
+    MAX_NOTICE_ITEMS,
+    deals_text,
+    new_deals_text,
+    price_text,
+)
 
 NOW = datetime(2026, 12, 15, 11, 0, tzinfo=UTC)
 TODAY = date(2026, 12, 15)  # a Tuesday
@@ -151,3 +156,40 @@ def test_a_user_past_the_daily_allowance_is_told_why_the_deals_are_older() -> No
 
     assert "checked again tomorrow morning" in text
     assert "No deals for this list" not in text
+
+
+def notice(checklist: Checklist, deals: list[tuple[ListItem, list[Offer]]]) -> DealNotice:
+    return DealNotice(checklist=checklist, deals=deals, today=TODAY, notify=[])
+
+
+def test_a_new_deals_message_names_each_items_cheapest_new_offer() -> None:
+    checklist, [milk, eggs] = groceries("Mleko", "<Jajka>")
+    text = new_deals_text(
+        notice(
+            checklist,
+            [
+                (milk, [offer(regular=379), offer("Mleko 2 l", 449)]),
+                (eggs, [offer("Jajka 10 szt.", 999, valid_from=date(2026, 12, 17))]),
+            ],
+        )
+    )
+
+    assert text == (
+        "🏷 New deals for 🛒 <b>Groceries</b>\n"
+        "<b>Mleko</b> · Biedronka: Mleko 1 l — <b>2,79 zł</b> (was 3,79 zł), until Sun 20.12"
+        " (and 1 more)\n"
+        "<b>&lt;Jajka&gt;</b> · Biedronka: Jajka 10 szt. — <b>9,99 zł</b>, "
+        "from Thu 17.12 to Sun 20.12"
+    )
+
+
+def test_a_new_deals_message_stays_short() -> None:
+    titles = [f"{n:03d} " + "x" * (MAX_ITEM_TITLE_LENGTH - 4) for n in range(MAX_ACTIVE_ITEMS)]
+    checklist, items = groceries(*titles)
+    long_offer = offer("P" * 200, regular=99999, promo="-50% " * 4, conditions="C" * 200)
+
+    text = new_deals_text(notice(checklist, [(item, [long_offer]) for item in items]))
+
+    assert len(text) < MESSAGE_LIMIT
+    assert text.count(" · ") <= MAX_NOTICE_ITEMS
+    assert text.endswith("more items.")

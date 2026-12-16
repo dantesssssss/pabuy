@@ -40,7 +40,12 @@ async def edit_or_send(
     await bot.send_message(callback.from_user.id, text, reply_markup=reply_markup)
 
 
-async def notify(bot: Bot, users: Iterable[User], text: str) -> None:
+async def notify(
+    bot: Bot,
+    users: Iterable[User],
+    text: str,
+    reply_markup: InlineKeyboardMarkup | None = None,
+) -> None:
     """Tell other users about a change, after it was committed.
 
     Best effort: a user who blocked the bot (or never pressed Start) cannot be messaged, and
@@ -49,11 +54,11 @@ async def notify(bot: Bot, users: Iterable[User], text: str) -> None:
     for user in users:
         try:
             try:
-                await bot.send_message(user.telegram_id, text)
+                await bot.send_message(user.telegram_id, text, reply_markup=reply_markup)
             except TelegramRetryAfter as error:
                 # Too many messages to that chat (change digests share it): wait, try once more.
                 await asyncio.sleep(error.retry_after)
-                await bot.send_message(user.telegram_id, text)
+                await bot.send_message(user.telegram_id, text, reply_markup=reply_markup)
         except AiogramError as error:  # also a garbled response, not only an API error
             logger.info("Could not notify user %s: %s", user.id, describe(error))
 

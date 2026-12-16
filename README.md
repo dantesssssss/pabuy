@@ -8,8 +8,9 @@ people first, with room for more users later.
 > lists, add and tick off items, and invite someone with a one-time link. Members are told
 > what the others changed, in one message per person and trip. It can run on a Linux server
 > as a systemd service. Deal search: a shopping list can watch Lidl, Biedronka, Auchan,
-> Rossmann and Hebe, and items on offer in their current leaflets get a 🏷 with the price;
-> messages about new deals come next. See [Implementation status](#implementation-status).
+> Rossmann and Hebe: items on offer in their current leaflets get a 🏷 with the price, and
+> members get a message when new leaflets bring deals. See
+> [Implementation status](#implementation-status).
 
 ## Technology stack
 
@@ -67,15 +68,16 @@ Environment variables override `.env`. Run commands from the project root, becau
 ```bash
 uv run alembic upgrade head   # create or upgrade the database; run after every pull
 uv run checklist-bot          # start long polling; stop with Ctrl+C
-uv run checklist-bot deals    # deal search: import this week's leaflets, match lists, exit
+uv run checklist-bot deals    # deal search: import leaflets, match lists, tell members, exit
 uv run checklist-bot deals --store hebe   # only one store's (repeat --store for more)
 ```
 
 `checklist-bot deals` reads the current and upcoming leaflets of the five stores from
 [gazetkowo.pl](https://www.gazetkowo.pl), has Gemini read the grocery offers off their
 pages, and stores them; leaflets already read are skipped. Then it matches the items of
-shopping lists that changed with the offers of the stores they watch. On a server a timer
-runs it every morning. The first run reads every current leaflet, a few hundred Gemini
+shopping lists that changed with the offers of the stores they watch, and messages the
+members of lists with new deals, through the bot (it needs `BOT_TOKEN` too). On a server a
+timer runs it every morning. The first run reads every current leaflet, a few hundred Gemini
 requests; if the free tier's daily quota runs out, the next run continues.
 
 In the bot, open a shopping list and tap **🏷 Find deals** to pick stores. The open items'
@@ -160,7 +162,7 @@ uv run alembic upgrade head      # apply migrations
 | Deploy from GitHub with a button or a `v` tag, after CI passes | Done |
 | Deal search: daily import of store leaflets (gazetkowo.pl), grocery offers read by Gemini | Done |
 | Deal search: shopping lists watch stores; deals shown on items and a Deals screen | Done |
-| Deal search: a message to members when new leaflets bring deals for their items | Planned (next) |
+| Deal search: a message to members when new leaflets bring deals for their items | Done |
 
 ## Documentation
 

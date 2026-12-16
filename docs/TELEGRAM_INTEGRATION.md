@@ -401,6 +401,23 @@ Each member has their own copy of the list message in their own chat. When Anna 
   since, newer messages sit below it, and the update is easy to miss until the pause
   starts a new message.
 
+### New-deal messages
+
+Not from the bot process: the morning job (`checklist-bot deals`) sends them with a `Bot`
+of its own on the same token, after it has closed the database, through
+`messaging.notify` (best effort, as above). One message per member and list:
+
+```text
+🏷 New deals for 🛒 Groceries
+Milk · Lidl: Mleko UHT 1 l — 2,79 zł (was 3,79 zł), until Sun 20.12 (and 1 more)
+Coffee · Biedronka: Kawa ziarnista — 24,99 zł, from Thu 18.12 to Sun 21.12
+[ 🏷 Show deals ]
+```
+
+At most ten items, each with its cheapest new offer; the rest are counted. **🏷 Show deals**
+is the same `ShowDeals` callback as on the list, handled by the bot like any other tap: it
+checks membership again and turns the message into the Deals screen.
+
 ## 8. Formatting and escaping
 
 The bot is created with HTML parse mode (`presentation/telegram/bot.py`). List names, item

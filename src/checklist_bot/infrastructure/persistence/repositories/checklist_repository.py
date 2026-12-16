@@ -5,7 +5,7 @@ from datetime import datetime
 from typing import Any, cast
 from uuid import UUID
 
-from sqlalchemy import CursorResult, case, delete, func, select, update
+from sqlalchemy import CursorResult, case, delete, func, insert, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from checklist_bot.application.read_models import ChecklistSummary
@@ -44,10 +44,23 @@ class SqlAlchemyChecklistRepository:
             .where(ChecklistModel.id == checklist.id)
             .values(name=checklist.name, updated_at=checklist.updated_at)
         )
+        # Only the stores added or dropped: a kept store keeps when its news was last told.
         await self._session.execute(
-            delete(ListDealStoreModel).where(ListDealStoreModel.list_id == checklist.id)
+            delete(ListDealStoreModel).where(
+                ListDealStoreModel.list_id == checklist.id,
+                ListDealStoreModel.store.not_in(checklist.deal_stores),
+            )
         )
-        self._session.add_all(_deal_store_models(checklist))
+        kept = set(
+            await self._session.scalars(
+                select(ListDealStoreModel.store).where(ListDealStoreModel.list_id == checklist.id)
+            )
+        )
+        if added := checklist.deal_stores - kept:
+            await self._session.execute(
+                insert(ListDealStoreModel),
+                [{"list_id": checklist.id, "store": store} for store in added],
+            )
         await self._session.flush()
 
     async def add_member(self, member: ListMember) -> None:

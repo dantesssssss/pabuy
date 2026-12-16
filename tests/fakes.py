@@ -191,6 +191,8 @@ class FakeDealRepository:
         self.offers: dict[UUID, Offer] = {}
         self.matches: dict[UUID, list[UUID]] = {}  # item ID to offer IDs
         self.matched_at: dict[UUID, datetime | None] = {}
+        self.saved_at: dict[UUID, datetime] = {}  # offer ID to when it was saved
+        self.notified_at: dict[tuple[UUID, Store], datetime] = {}
 
     async def leaflets_of(self, store: Store) -> dict[str, Leaflet]:
         return {
@@ -206,6 +208,7 @@ class FakeDealRepository:
         self.leaflets[leaflet.id] = replace(leaflet)
         for offer in offers:
             self.offers[offer.id] = replace(offer)
+            self.saved_at[offer.id] = leaflet.updated_at
 
     async def delete_expired(self, *, before: date) -> int:
         running = {
@@ -278,6 +281,32 @@ class FakeDealRepository:
 
     async def lists_needing_matching(self) -> list[UUID]:
         return [list_id for list_id in self._checklists.lists if await self.needs_matching(list_id)]
+
+    async def lists_to_tell(self) -> list[UUID]:
+        return [
+            list_id
+            for list_id, checklist in self._checklists.lists.items()
+            if checklist.deal_stores
+            and self.matched_at.get(list_id) is not None
+            and not await self.needs_matching(list_id)
+        ]
+
+    async def new_deals(self, list_id: UUID, *, today: date) -> dict[UUID, list[Offer]]:
+        watched = self._checklists.lists[list_id].deal_stores
+
+        def is_new(offer: Offer) -> bool:
+            since = self.notified_at.get((list_id, offer.store))
+            return offer.store in watched and since is not None and self.saved_at[offer.id] > since
+
+        matched = await self.matched_offers(list_id, today=today)
+        new = {item_id: [o for o in offers if is_new(o)] for item_id, offers in matched.items()}
+        return {item_id: offers for item_id, offers in new.items() if offers}
+
+    async def set_notified_at(
+        self, list_id: UUID, at: datetime, *, stores: Collection[Store] | None = None
+    ) -> None:
+        for store in self._checklists.lists[list_id].deal_stores if stores is None else stores:
+            self.notified_at[(list_id, store)] = at
 
 
 class FakeItemMatcher:
