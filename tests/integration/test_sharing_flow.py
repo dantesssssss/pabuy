@@ -297,6 +297,23 @@ async def test_the_other_members_see_a_trips_changes_in_one_message(
     assert boris.sent_to(ANNA) == ["👥 Boris joined <b>Groceries</b>."]
 
 
+async def test_a_tick_taken_back_later_is_taken_out_of_the_message(
+    session_factory: SessionFactory,
+) -> None:
+    anna = await anna_with_groceries(session_factory)  # Milk
+    await join(session_factory, anna)
+    await anna.send("Bread")
+    await anna.tap("☐ Milk")  # goes out: the harness waits for change messages
+    assert "☑ ticked off Milk" in anna.sent_to(BORIS)[0]
+
+    await anna.tap("👁 Show done (1)")
+    await anna.tap("☑ Milk · @anna")  # the wrong row after all
+
+    assert anna.sent_to(BORIS) == [
+        "✏️ @anna changed 🛒 <b>Groceries</b>:\n➕ added Bread\n\nSee the whole list with /lists."
+    ]
+
+
 async def test_a_tick_taken_back_at_once_reaches_no_one(session_factory: SessionFactory) -> None:
     anna = await anna_with_groceries(session_factory)
     tick_milk = anna.button_data("☐ Milk")

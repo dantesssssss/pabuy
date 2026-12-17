@@ -369,8 +369,13 @@ Each member has their own copy of the list message in their own chat. When Anna 
   of neither. Only the author's own tap takes their change back, and only until someone
   else changes the item: another member setting it back is a change of their own, and
   after it the author's next tap is a change too (a tap that changes nothing does not
-  count). A tick set back after the window is reported as an untick, even if its delivery
-  is late.
+  count).
+- **Taking a tap back later.** Set back after the window, while the message is still
+  edited (before the author's pause), the tick or untick is taken out of the message
+  instead of being followed by its reverse. The same rules apply: only the author's own
+  tap, and only until someone else changes the item. Edits make no sound, so the others
+  are not disturbed. A message left with nothing to say is deleted, and the author's next
+  change sends a new one. The 🙏 Thank you buttons go once no tick is left.
 - **A new message** starts when the author pauses for 10 minutes (`DIGEST_PAUSE`), after
   30 lines or 4096 characters, or when the old message cannot be edited (deleted, too old;
   the new one then carries the lines the old one never showed). Another author, or another

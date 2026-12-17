@@ -54,8 +54,10 @@ list when someone opens its Deals screen, and logs "deal search on" when it star
 
 ## 2. Before you start
 
-- **The VM.** Ubuntu Server 24.04 LTS. A B2-size VM is ample: the bot is one process with
-  a small SQLite file. You need SSH access as the admin user you chose when creating it
+- **The VM.** Ubuntu Server 24.04 LTS. A B2-size VM is enough, but its 1 GB of memory is
+  tight: the bot and the morning's leaflet import use about 190 MB each, most of it
+  aiogram. Give it a swap file and turn off fwupd (§3, step 1); without them it ran out of
+  memory and froze. You need SSH access as the admin user you chose when creating it
   (`azureuser` below; use yours). Deploys from GitHub need that user to have `sudo` without
   a password, which Azure sets up for a VM created with an SSH key.
 - **Inbound rules.** In the VM's network security group, allow SSH (port 22) only from your
@@ -74,6 +76,18 @@ Run these on the VM (`ssh azureuser@<vm-public-ip>`), as your admin user.
 
    ```bash
    sudo apt-get update && sudo apt-get install -y git sqlite3
+   ```
+
+   Then a 2 GB swap file, so that running short of memory slows things down instead of
+   killing processes or freezing the VM, and no fwupd: it updates firmware, which Azure
+   does for its VMs itself, and takes about 180 MB while it runs.
+
+   ```bash
+   sudo fallocate -l 2G /swapfile && sudo chmod 600 /swapfile
+   sudo mkswap /swapfile && sudo swapon /swapfile
+   echo '/swapfile none swap sw 0 0' | sudo tee -a /etc/fstab
+   sudo systemctl disable --now fwupd-refresh.timer
+   sudo systemctl mask --now fwupd.service fwupd-refresh.service
    ```
 
 2. **uv**, for your admin user, at the version development uses (`uv --version` on your
@@ -365,6 +379,7 @@ journalctl -u 'checklist-bot-alert@*' -n 5     # what the alert did
 | A list says "Couldn't look for new deals just now" | Gemini did not answer the bot within two tries. `journalctl -u checklist-bot --since today` shows "Could not match list … with offers" and Google's reason. Usually a busy free tier ("HTTP 503") or its daily quota ("HTTP 429"), which pass; "Matching failed" lines from the morning job mean the same. No 🏷 buttons at all: the bot started without `GEMINI_API_KEY` ("deal search off" in its first log lines). |
 | No message about new deals | Expected unless that morning's leaflets brought offers for open items of a list that watches stores; offers already there when a store was chosen are never announced. `journalctl -u checklist-bot-deals --since today` ends with "Told members of N lists about new deals". A list matched with errors ("Matching failed") is told on a later run. A member who blocked the bot is skipped ("Could not notify user"). |
 | A failure sent no alert | `journalctl -u 'checklist-bot-alert@*'` says why: `ALERT_CHAT_ID` not set, Telegram unreachable, or "chat not found" (that person never pressed Start in the bot). |
+| The bot does not answer and SSH times out ("Connection timed out during banner exchange") | Most likely out of memory. Check from your computer with the Azure CLI: `az vm get-instance-view -g <group> -n <vm>` shows the agent "Not Ready", and `az vm boot-diagnostics get-boot-log -g <group> -n <vm>` shows "Out of memory: Killed process" lines. A restart cannot finish on a frozen VM: stop it (deallocate) and start it again in the portal or with `az vm deallocate` and `az vm start`. A static public IP survives that. Then check `swapon --show` lists the swap file (§3, step 1). |
 
 ## 10. Why systemd and not Docker
 

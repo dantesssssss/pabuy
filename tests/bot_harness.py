@@ -24,6 +24,7 @@ from aiogram.client.session.base import BaseSession
 from aiogram.exceptions import AiogramError, TelegramBadRequest, TelegramForbiddenError
 from aiogram.methods import (
     AnswerCallbackQuery,
+    DeleteMessage,
     EditMessageText,
     GetMe,
     SendMessage,
@@ -69,8 +70,8 @@ class RecordingSession(BaseSession):
     digest) would see each other: they take turns through ``probe_turn``, which recorders
     for the same database share.
 
-    ``messages`` holds the text of every message sent, by chat and ID, with edits applied:
-    what each chat shows now.
+    ``messages`` holds the text of every message sent, by chat and ID, with edits applied and
+    without the ones deleted: what each chat shows now.
 
     Method signatures (including the ``timeout`` parameters) are fixed by aiogram's BaseSession.
     """
@@ -130,6 +131,9 @@ class RecordingSession(BaseSession):
             key = (int(method.chat_id), method.message_id or 0)
             if key in self.messages:
                 self.messages[key] = method.text
+        if isinstance(method, DeleteMessage):
+            self.messages.pop((int(method.chat_id), method.message_id), None)
+            return cast(TelegramType, True)
         return cast(TelegramType, None)
 
     async def stream_content(

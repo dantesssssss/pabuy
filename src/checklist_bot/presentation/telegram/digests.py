@@ -25,7 +25,8 @@ logger = logging.getLogger(__name__)
 
 # All times are in seconds.
 # A change waits this long before the others hear of it, so that a tick on the wrong row can
-# be taken back by unticking it, and they hear of neither.
+# be taken back by unticking it, and they hear of neither. Taken back later, it is taken out
+# of the message again.
 UNDO_WINDOW = 2.0
 # A digest keeps growing while its author keeps changing the list at least this often.
 DIGEST_PAUSE = 10 * 60.0
@@ -45,16 +46,17 @@ type _Key = tuple[int, UUID, UUID]  # recipient's Telegram ID, list, author
 type _Completion = tuple[UUID, bool]  # an item, and whether it was ticked or unticked
 
 
-@dataclass(slots=True)
-class _Held:
-    """A change still in its undo window."""
+@dataclass(slots=True, eq=False)
+class _Line:
+    """One change, as a line of the message. Compared by identity: two changes may read the
+    same."""
 
-    line: str
-    at: float
-    # For a tick or an untick that its author can still take back; None once anyone else has
-    # changed the item since.
+    text: str
+    at: float  # when it was made
+    # For a tick or an untick that its author can take back, by setting the item back; None
+    # once anyone else has changed the item since.
     completion: _Completion | None
-    tick: bool  # an item ticked off: once it goes out, the member can thank the author
+    tick: bool  # an item ticked off: while the message shows it, the member can thank
 
 
 @dataclass(slots=True, kw_only=True)
@@ -63,12 +65,11 @@ class _Digest:
     recipient: User
     author: User
     checklist: Checklist  # as of the latest change, so a rename shows up in the header
-    lines: list[str]  # past undoing: in the message, or on their way to it
-    ticks: list[bool] = field(default_factory=list)  # for each of ``lines``: reports a tick
-    held: list[_Held] = field(default_factory=list)  # oldest first
+    lines: list[_Line]  # past the undo window: in the message, or on their way to it
+    held: list[_Line] = field(default_factory=list)  # still in the undo window, oldest first
     changed_at: float
     message_id: int | None = None  # None until the message is sent
-    shown: int = 0  # how many of ``lines`` the message shows
+    shown: list[_Line] = field(default_factory=list)  # the lines the message shows
     tried_at: float | None = None  # when the latest request to send or edit it ended
     delivering: bool = False  # a task is bringing the message up to date
     unreachable: bool = False  # blocked the bot: skipped until the author pauses
@@ -85,6 +86,8 @@ class ChangeDigests:
 
     Each change waits ``UNDO_WINDOW`` before it goes out: ticking an item and unticking it
     again within that time (or the reverse) takes both back, and the others hear of neither.
+    Unticking it later, while the message is still edited, takes the tick out of the message,
+    which is deleted if that leaves nothing in it.
 
     ``report`` only records the change; a background task per message delivers it. A slow,
     rate-limited or failing Telegram call therefore never delays or fails the author's
@@ -111,7 +114,7 @@ class ChangeDigests:
 
     def report_completion(self, bot: Bot, change: ListChange, author: User, item: ListItem) -> None:
         """Record that the author ticked or unticked ``item``, as ``report`` does. Should
-        they set it back within ``UNDO_WINDOW``, the others hear of neither change."""
+        they set it back, the others hear of neither change (``_take_back``)."""
         completion = (item.id, item.is_completed)
         self._record(bot, change, author, completion_line(item), completion, tick=item.is_completed)
 
@@ -147,10 +150,15 @@ class ChangeDigests:
             if (
                 digest is not None
                 and completion is not None
-                and self._take_back(digest, completion, now)
+                and digest.changed_at > cutoff
+                and (changed := self._take_back(digest, completion)) is not None
             ):
-                digest.checklist, digest.changed_at = change.checklist, now
-                self._deliver_soon(bot, digest)
+                digest.changed_at = now
+                # A rename shows up in the header only if the message still fits under it.
+                if _fits(changed, change.checklist):
+                    changed.checklist = change.checklist
+                # It may be a message the author filled, whose delivery just ended.
+                self._deliver_soon(bot, changed)
                 continue
             if (
                 digest is None
@@ -166,7 +174,7 @@ class ChangeDigests:
                     changed_at=now,
                 )
                 self._digests[key] = digest
-            digest.held.append(_Held(line=line, at=now, completion=completion, tick=tick))
+            digest.held.append(_Line(text=line, at=now, completion=completion, tick=tick))
             digest.checklist, digest.changed_at = change.checklist, now
             self._deliver_soon(bot, digest)
 
@@ -235,21 +243,20 @@ class ChangeDigests:
         window has passed, then stop."""
         failures = 0
         try:
-            while digest.held or digest.shown < len(digest.lines):
+            while _behind(digest):
                 wait = self._wait(digest)
                 if wait > 0:
                     await self._sleep(wait)
                     continue  # a change may have been taken back meanwhile
                 now = self._clock()
                 while digest.held and digest.held[0].at + UNDO_WINDOW <= now:
-                    held = digest.held.pop(0)
-                    digest.lines.append(held.line)
-                    digest.ticks.append(held.tick)
+                    digest.lines.append(digest.held.pop(0))
                 lines = list(digest.lines)
                 try:
-                    await self._request(
-                        bot, digest, digest_text(digest.checklist, digest.author, lines)
-                    )
+                    if lines:
+                        await self._request(bot, digest, lines)
+                    elif digest.message_id is not None:
+                        await self._withdraw(bot, digest, digest.message_id)
                 except TelegramRetryAfter as error:
                     await self._sleep(error.retry_after)
                     continue
@@ -268,10 +275,9 @@ class ChangeDigests:
                             digest.recipient.id,
                             describe(error),
                         )
-                        del digest.lines[: digest.shown]
-                        del digest.ticks[: digest.shown]
+                        digest.lines = [line for line in digest.lines if line not in digest.shown]
                         # A new message: thanks for the old one do not carry over.
-                        digest.message_id, digest.shown, digest.thanked = None, 0, False
+                        digest.message_id, digest.shown, digest.thanked = None, [], False
                         continue
                     # Not modified: an earlier try went through after all, its answer lost.
                 except AiogramError as error:
@@ -286,26 +292,27 @@ class ChangeDigests:
                     await self._sleep(EDIT_INTERVAL * failures)
                     continue
                 failures = 0
-                digest.shown = len(lines)
+                digest.shown = lines
         finally:
             digest.delivering = False
 
     def _deliver_soon(self, bot: Bot, digest: _Digest) -> None:
         """Start delivering, unless a delivery is under way or nothing is left to deliver.
         Lines left by a delivery that gave up go out with the author's next change."""
-        if digest.delivering or not (digest.held or digest.shown < len(digest.lines)):
+        if digest.delivering or not _behind(digest):
             return
         digest.delivering = True
         task = asyncio.create_task(self._deliver(bot, digest))
         self._tasks[task] = digest
         task.add_done_callback(self._finished)
 
-    async def _request(self, bot: Bot, digest: _Digest, text: str) -> None:
-        """Send the member's message, or edit it; the next request is spaced from this one's
-        end. An edit without the thanks buttons removes them."""
+    async def _request(self, bot: Bot, digest: _Digest, lines: list[_Line]) -> None:
+        """Send the member's message, or edit it, to show ``lines``; the next request is
+        spaced from this one's end. An edit without the thanks buttons removes them."""
+        text = digest_text(digest.checklist, digest.author, [line.text for line in lines])
         markup = (
             thanks_keyboard(digest.checklist.id, digest.author)
-            if any(digest.ticks) and not digest.thanked
+            if any(line.tick for line in lines) and not digest.thanked
             else None
         )
         try:
@@ -326,6 +333,15 @@ class ChangeDigests:
         finally:
             digest.tried_at = self._clock()
 
+    async def _withdraw(self, bot: Bot, digest: _Digest, message_id: int) -> None:
+        """Every change the message told of was taken back: delete it, as there is nothing
+        left to tell. The author's next change sends a new one."""
+        try:
+            await bot.delete_message(digest.recipient.telegram_id, message_id)
+            digest.message_id, digest.thanked = None, False
+        finally:
+            digest.tried_at = self._clock()
+
     async def _drop_buttons(self, bot: Bot, digest: _Digest, message_id: int) -> None:
         """The member thanked the author while an edit with the buttons was on its way:
         landing after their removal, it may have put them back. Best effort."""
@@ -336,29 +352,35 @@ class ChangeDigests:
         except AiogramError as error:
             logger.info("Could not remove the thanks buttons: %s", describe(error))
 
-    def _take_back(self, digest: _Digest, completion: _Completion, now: float) -> bool:
-        """Drop the author's tick or untick of the item that this change reverses, if it is
-        still in its undo window and no one else has changed the item since. It may be in a
-        message the author has just filled, still on its way. Returns whether it did."""
+    def _take_back(self, digest: _Digest, completion: _Completion) -> _Digest | None:
+        """Drop the author's latest tick or untick of the item, if this change reverses it
+        and no one else has changed the item since: within its undo window it never goes
+        out, and after that its line is taken out of the message, which is edited (or
+        deleted, if nothing is left). It may be in a message the author has just filled,
+        still on its way. Returns the digest it changed, to bring up to date, or None."""
         item_id, completed = completion
         filled = [d for d in self._tasks.values() if d.key == digest.key and d is not digest]
         for candidate in (digest, *reversed(filled)):
-            for index in reversed(range(len(candidate.held))):
-                held = candidate.held[index]
-                if held.completion == (item_id, not completed) and now - held.at < UNDO_WINDOW:
-                    del candidate.held[index]
-                    return True
-        return False
+            for lines in (candidate.held, candidate.lines):  # the newest first
+                for index in reversed(range(len(lines))):
+                    earlier = lines[index].completion
+                    if earlier is not None and earlier[0] == item_id:
+                        if earlier[1] == completed:
+                            return None  # the same again: not a reversal
+                        del lines[index]
+                        return candidate
+        return None
 
     def _settle(self, list_id: UUID, author: User, completion: _Completion) -> None:
         """What others did to the item before this change can no longer be taken back:
         otherwise Anna's untick after Carol's tick would take back Anna's own earlier tick,
         and the others would last hear that Carol ticked it."""
-        for (_, digest_list, digest_author), digest in self._digests.items():
+        for digest in (*self._digests.values(), *self._tasks.values()):
+            _, digest_list, digest_author = digest.key
             if digest_list == list_id and digest_author != author.id:
-                for held in digest.held:
-                    if held.completion is not None and held.completion[0] == completion[0]:
-                        held.completion = None
+                for line in (*digest.held, *digest.lines):
+                    if line.completion is not None and line.completion[0] == completion[0]:
+                        line.completion = None
 
     def _wait(self, digest: _Digest) -> float:
         """Seconds until the message can be brought up to date: until the oldest held change
@@ -379,8 +401,16 @@ class ChangeDigests:
             logger.error("Delivering a digest failed", exc_info=error)
 
 
-def _fits(digest: _Digest, checklist: Checklist, line: str) -> bool:
-    """Whether the line fits, under the list's name as of this change (it may be a rename)."""
-    lines = [*digest.lines, *(held.line for held in digest.held), line]
+def _behind(digest: _Digest) -> bool:
+    """Whether the message is not up to date: changes to show, or lines to take out."""
+    return bool(digest.held) or digest.lines != digest.shown
+
+
+def _fits(digest: _Digest, checklist: Checklist, line: str | None = None) -> bool:
+    """Whether the message fits, with the new line if any, under the list's name as of this
+    change (it may be a rename)."""
+    lines = [old.text for old in (*digest.lines, *digest.held)]
+    if line is not None:
+        lines.append(line)
     text = digest_text(checklist, digest.author, lines)
     return len(lines) <= MAX_DIGEST_LINES and len(text) <= MAX_MESSAGE_LENGTH

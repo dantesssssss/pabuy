@@ -93,7 +93,8 @@ FR-9 to FR-15 are **implemented**.
   left, removed, list deleted) send a notice to the people affected, and item changes and
   renames go to the other members as one message per author and list, updated while the
   author keeps going (TELEGRAM_INTEGRATION.md §7). Each change goes out 2 seconds after it
-  is made, so an item ticked and unticked again within them is not reported. Open list
+  is made, so an item ticked and unticked again within them is not reported; unticked
+  later, while that message is still updated, the tick is taken out of it again. Open list
   messages are not edited; a member sees the current list when they open it again.
 - **FR-15** The owner can remove a member; an editor can leave. Both ask for confirmation.
 
@@ -260,3 +261,5 @@ Candidates, not commitments:
   Notices are best effort: a member who blocked the bot is skipped.
 - *Mistaken taps* (2026-12-15): a change reaches the other members 2 seconds after it is
   made. Ticking an item and unticking it again within them (or the reverse) tells no one.
+  (2026-12-17) Unticking it later takes the tick out of the message again, rather than
+  adding "unticked": the user found both lines confusing. A message left empty is deleted.
