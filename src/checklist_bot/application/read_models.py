@@ -72,6 +72,15 @@ class DealsView:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class DealMessagesView:
+    """Which of a shopping list's open items new-deal messages name, for its switches."""
+
+    checklist: Checklist
+    items: list[ListItem]  # the open ones, in list order
+    muted: frozenset[UUID]  # those the messages leave out
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class DealNotice:
     """New deals for a list's open items, for one message to each of its members."""
 

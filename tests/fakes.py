@@ -228,6 +228,7 @@ class FakeDealRepository:
         self.saved_at: dict[UUID, datetime] = {}  # offer ID to when it was saved
         self.notified_at: dict[tuple[UUID, Store], datetime] = {}
         self.words: dict[UUID, list[str]] = {}  # item ID to its search words
+        self.muted: set[UUID] = set()  # item IDs
 
     async def leaflets_of(self, store: Store) -> dict[str, Leaflet]:
         return {
@@ -353,6 +354,18 @@ class FakeDealRepository:
         for item_id, found in words.items():
             if item_id in self._items.items:
                 self.words[item_id] = list(found)
+
+    async def muted_items(self, list_id: UUID) -> set[UUID]:
+        return {item.id for item in await self._items.for_list(list_id) if item.id in self.muted}
+
+    async def set_muted(self, item_id: UUID, muted: bool, *, at: datetime) -> bool:
+        if (item_id in self.muted) is muted:
+            return False
+        if muted:
+            self.muted.add(item_id)
+        else:
+            self.muted.discard(item_id)
+        return True
 
 
 class FakeItemMatcher:

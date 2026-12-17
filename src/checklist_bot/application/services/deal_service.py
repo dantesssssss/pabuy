@@ -30,7 +30,12 @@ from checklist_bot.application.interfaces.repositories import (
     UserRepository,
 )
 from checklist_bot.application.interfaces.unit_of_work import UnitOfWork
-from checklist_bot.application.read_models import DealNotice, DealsView, ListChange
+from checklist_bot.application.read_models import (
+    DealMessagesView,
+    DealNotice,
+    DealsView,
+    ListChange,
+)
 from checklist_bot.application.services.access import other_members, require_membership
 from checklist_bot.domain.entities import Checklist, ListItem, Offer, User
 from checklist_bot.domain.entities.deals import (
@@ -40,7 +45,11 @@ from checklist_bot.domain.entities.deals import (
     store_date,
 )
 from checklist_bot.domain.enums import ListType, Store
-from checklist_bot.domain.exceptions import DealsNotAvailableError
+from checklist_bot.domain.exceptions import (
+    DealsNotAvailableError,
+    ItemNotFoundError,
+    ListNotFoundError,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -135,6 +144,46 @@ class DealService:
         checklist = await self.deal_list(actor=actor, list_id=list_id)
         return await self._save_stores(actor, checklist, frozenset())
 
+    async def deal_messages(self, *, actor: User, list_id: UUID) -> DealMessagesView:
+        """The list's open items, and which of them new-deal messages leave out."""
+        checklist = await self.deal_list(actor=actor, list_id=list_id)
+        items = [item for item in await self._items.for_list(list_id) if not item.is_completed]
+        muted = await self._deals.muted_items(list_id)
+        return DealMessagesView(checklist=checklist, items=items, muted=frozenset(muted))
+
+    async def set_deal_messages(
+        self, *, actor: User, item_id: UUID, on: bool
+    ) -> tuple[ListChange, DealMessagesView, ListItem]:
+        """Turn new-deal messages about an item off or back on, for everyone on its list.
+        Any member may. The item keeps its 🏷 price and its offers on the Deals screen.
+
+        If the item already was so, nothing changes and there is no one to tell.
+        """
+        item, _ = await self._require_deal_item(actor, item_id)
+        # Checked again under the lock, taken only for members: the item may have just been
+        # removed, or the actor may have just left.
+        await self._checklists.lock(item.list_id)
+        item, checklist = await self._require_deal_item(actor, item_id)
+        others: list[User] = []
+        if await self._deals.set_muted(item.id, not on, at=self._clock()):
+            others = await other_members(self._checklists, self._users, checklist.id, actor)
+        view = await self.deal_messages(actor=actor, list_id=checklist.id)
+        await self._uow.commit()
+        return ListChange(checklist=checklist, notify=others), view, item
+
+    async def _require_deal_item(self, actor: User, item_id: UUID) -> tuple[ListItem, Checklist]:
+        """The item and its shopping list, if ``actor`` is a member of it. The list comes
+        from the item, never from callback data."""
+        item = await self._items.get(item_id)
+        if item is None:
+            raise ItemNotFoundError
+        try:
+            checklist = await self.deal_list(actor=actor, list_id=item.list_id)
+        except ListNotFoundError:
+            # The button came from someone else's list, or the actor has left it.
+            raise ItemNotFoundError from None
+        return item, checklist
+
     async def needs_matching(self, *, actor: User, list_id: UUID) -> bool:
         """Whether showing the list's deals asks the AI model first, which takes a while."""
         await self.deal_list(actor=actor, list_id=list_id)
@@ -213,10 +262,13 @@ class DealService:
                 continue
             new = await self._deals.new_deals(list_id, today=today)
             await self._deals.set_notified_at(list_id, matched_at)
+            # Muted items' deals count as told too: turning them back on does not announce
+            # what came while they were off.
+            muted = await self._deals.muted_items(list_id)
             items = [
                 item
                 for item in await self._items.for_list(list_id)
-                if item.id in new and not item.is_completed
+                if item.id in new and not item.is_completed and item.id not in muted
             ]
             if not items:
                 continue

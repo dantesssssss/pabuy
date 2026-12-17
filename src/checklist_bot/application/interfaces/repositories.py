@@ -227,6 +227,14 @@ class DealRepository(Protocol):
         """The items' saved search words, by item ID. Items never asked about are left out."""
         ...
 
+    async def muted_items(self, list_id: UUID) -> set[UUID]:
+        """The list's items its members get no new-deal messages about."""
+        ...
+
+    async def set_muted(self, item_id: UUID, muted: bool, *, at: datetime) -> bool:
+        """Mute or unmute new-deal messages about an item; False if it already was so."""
+        ...
+
     async def save_search_words(self, words: Mapping[UUID, Sequence[str]]) -> None:
         """Save items' search words, replacing any they had. Items deleted meanwhile are
         skipped. They go when their item does."""

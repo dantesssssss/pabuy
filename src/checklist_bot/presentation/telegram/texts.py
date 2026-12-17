@@ -9,6 +9,7 @@ from aiogram import html
 from checklist_bot.application.read_models import (
     ChecklistSummary,
     ChecklistView,
+    DealMessagesView,
     DealNotice,
     DealsView,
     InvitationPreview,
@@ -348,6 +349,12 @@ def deal_stores_line(stores: Collection[Store]) -> str:
     return f"🏷 now looks for deals at {store_names(stores)}"
 
 
+def deal_messages_line(item_title: str, *, on: bool) -> str:
+    if on:
+        return f"🔔 turned deal messages for {_title(item_title)} back on"
+    return f"🔕 turned off deal messages for {_title(item_title)}"
+
+
 # --- Deal search ---
 
 STORE_NAMES = {
@@ -389,6 +396,18 @@ def stores_text(checklist: Checklist) -> str:
         "offer get a 🏷 with the price, and the list's members get a message about new "
         "deals.\n\n"
         "<i>To find the offers, the names of this list's items are sent to Google Gemini.</i>"
+    )
+
+
+def deal_messages_text(view: DealMessagesView) -> str:
+    checklist = view.checklist
+    head = f"🔔 <b>Deal messages</b> for {TYPE_ICONS[checklist.list_type]} {_list(checklist)}\n"
+    if not view.items:
+        return head + "The list has no open items."
+    return head + (
+        "New-deals messages name the items marked 🔔. Tap an item to turn its messages off "
+        "(🔕) or back on, for everyone on the list. It keeps its 🏷 price and its offers on "
+        "the Deals screen."
     )
 
 

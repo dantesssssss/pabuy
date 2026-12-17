@@ -17,6 +17,7 @@ from sqlalchemy import (
     select,
     update,
 )
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from checklist_bot.domain.entities import Leaflet, Offer
@@ -29,6 +30,7 @@ from checklist_bot.infrastructure.persistence.models import (
     LeafletModel,
     ListDealStoreModel,
     ListItemModel,
+    MutedDealItemModel,
     OfferModel,
 )
 
@@ -149,6 +151,27 @@ class SqlAlchemyDealRepository:
             )
         )
         return {item_id: list(words) for item_id, words in rows}
+
+    async def muted_items(self, list_id: UUID) -> set[UUID]:
+        rows = await self._session.scalars(
+            select(MutedDealItemModel.item_id)
+            .join(ListItemModel, ListItemModel.id == MutedDealItemModel.item_id)
+            .where(ListItemModel.list_id == list_id)
+        )
+        return set(rows)
+
+    async def set_muted(self, item_id: UUID, muted: bool, *, at: datetime) -> bool:
+        if muted:
+            result = await self._session.execute(
+                sqlite_insert(MutedDealItemModel)
+                .values(item_id=item_id, muted_at=at)
+                .on_conflict_do_nothing(index_elements=[MutedDealItemModel.item_id])
+            )
+        else:
+            result = await self._session.execute(
+                delete(MutedDealItemModel).where(MutedDealItemModel.item_id == item_id)
+            )
+        return cast(CursorResult[Any], result).rowcount > 0
 
     async def save_search_words(self, words: Mapping[UUID, Sequence[str]]) -> None:
         if not words:

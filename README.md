@@ -86,7 +86,10 @@ requests; if the free tier's daily quota runs out, the next run continues.
 In the bot, open a shopping list and tap **🏷 Find deals** to pick stores. The open items'
 names are then matched with the offers, when someone opens **🏷 Deals** or in the daily
 runs: Gemini names search words for each new item once, the bot finds the offers with
-those words, and Gemini picks the right ones among them. Without `GEMINI_API_KEY` the bot shows nothing about deal search.
+those words, and Gemini picks the right ones among them. Members get a message at noon
+when new leaflets bring deals for open items; **🔕 Mute items** under it (or **🔔 Deal
+messages** on the Deals screen) turns off messages about single items for the whole list.
+Without `GEMINI_API_KEY` the bot shows nothing about deal search.
 
 The bot does not migrate the database itself. Without `alembic upgrade head`, every update
 fails with `no such table`. On a server, the systemd service runs the migrations before
@@ -177,6 +180,7 @@ uv run alembic upgrade head      # apply migrations
 | Deal search: daily import of store leaflets (gazetkowo.pl), grocery offers read by Gemini | Done |
 | Deal search: shopping lists watch stores; deals shown on items and a Deals screen | Done |
 | Deal search: a message to members, at noon, when new leaflets bring deals for their items | Done |
+| Deal search: members mute deal messages about single items | Done |
 
 ## Documentation
 

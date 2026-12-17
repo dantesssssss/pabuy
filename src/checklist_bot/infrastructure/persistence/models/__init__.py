@@ -15,6 +15,7 @@ from checklist_bot.infrastructure.persistence.models.deals import (
     ItemSearchWordsModel,
     LeafletModel,
     ListDealStoreModel,
+    MutedDealItemModel,
     OfferModel,
 )
 from checklist_bot.infrastructure.persistence.models.invitation import InvitationModel
@@ -31,6 +32,7 @@ __all__ = [
     "ListDealStoreModel",
     "ListItemModel",
     "ListMemberModel",
+    "MutedDealItemModel",
     "OfferModel",
     "ThankYouPhraseModel",
     "UserModel",

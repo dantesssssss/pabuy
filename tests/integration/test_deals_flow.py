@@ -7,7 +7,7 @@ from datetime import UTC, datetime, timedelta
 from aiogram.methods import AnswerCallbackQuery, EditMessageText, SendMessage
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from bot_harness import ANNA, BORIS, BotHarness, Calls
+from bot_harness import ANNA, BORIS, CAROL, BotHarness, Calls
 from checklist_bot.application.interfaces.deals import ExtractionError
 from checklist_bot.application.services.deal_service import DealService
 from checklist_bot.domain.entities import Leaflet, Offer
@@ -277,3 +277,50 @@ async def test_members_get_a_message_about_new_deals(session_factory: SessionFac
     told = len(anna.sent_to(BORIS))
     await morning_job(session_factory, matcher, anna)
     assert len(anna.sent_to(BORIS)) == told
+
+
+async def test_members_mute_deal_messages_about_an_item(session_factory: SessionFactory) -> None:
+    matcher = FakeItemMatcher()
+    matcher.words.update({"Mleko": "Mleko", "Kawa": "Kawa"})
+    anna = BotHarness(session_factory, item_matcher=matcher)
+    await groceries(anna, "Mleko", "Kawa")
+    boris = BotHarness(session_factory, BORIS, alongside=anna)
+    await anna.tap("👥 Members")
+    [link] = [c for c in await anna.tap("🔗 Invite someone") if isinstance(c, SendMessage)]
+    token = re.search(r"\?start=([\w-]+)", link.text)
+    assert token
+    await boris.send(f"/start {token.group(1)}")
+    await boris.tap("✅ Join")
+    await anna.send("/lists")
+    await anna.tap("🛒 Groceries · 0/2")
+    await anna.tap("🏷 Find deals")
+    await anna.tap("⬜ Lidl")
+    await import_offers(session_factory, ("Mleko UHT 1 l", 279))
+    await morning_job(session_factory, matcher, anna)
+    assert anna.labels() == ["🏷 Show deals", "🔕 Mute items"]
+
+    await anna.tap("🔕 Mute items")
+    assert anna.latest_text().startswith("🔔 <b>Deal messages</b> for 🛒 <b>Groceries</b>")
+    assert anna.labels() == ["🔔 Mleko", "🔔 Kawa", "⬅️ Back"]
+    mute_kawa = anna.button_data("🔔 Kawa")
+    await anna.tap("🔔 Mleko")
+    assert anna.labels() == ["🔕 Mleko", "🔔 Kawa", "⬅️ Back"]
+    assert "🔕 turned off deal messages for Mleko" in "\n".join(anna.sent_to(BORIS))
+
+    await anna.tap("⬅️ Back")
+    assert anna.latest_text().startswith("🏷 <b>Deals</b> for 🛒 <b>Groceries</b>")
+    await anna.tap("🔔 Deal messages")
+    assert "🔕 Mleko" in anna.labels()
+
+    # Someone who is not on the list cannot switch its items, even with a copied button.
+    carol = BotHarness(session_factory, CAROL, alongside=anna)
+    calls = await carol.tap_data(mute_kawa)
+    assert answer(calls).show_alert
+    assert answer(calls).text == "This item no longer exists."
+
+    told = len(anna.sent_to(BORIS))
+    await import_offers(session_factory, ("Mleko 2 l", 449), ("Kawa ziarnista", 2499))
+    await morning_job(session_factory, matcher, anna)
+    [news] = anna.sent_to(BORIS)[told:]
+    assert "<b>Kawa</b> · Lidl: Kawa ziarnista" in news
+    assert "Mleko" not in news
