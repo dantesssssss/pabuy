@@ -104,4 +104,12 @@ ol li:first-child { border-top: 0; }
 .problem-level-ERROR, .problem-level-CRITICAL { color: var(--warn); font-weight: 600; }
 .empty { color: var(--hint); }
 
+table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+th { color: var(--hint); font-weight: 600; font-size: 13px; text-align: right; padding: 4px 0 4px 8px; }
+td { text-align: right; padding: 4px 0 4px 8px; border-top: 1px solid color-mix(in srgb, var(--hint) 20%, transparent); }
+th:first-child, td:first-child { text-align: left; padding-left: 0; }
+.note { color: var(--hint); font-size: 12px; margin: 8px 0 0; }
+.failure { color: var(--hint); font-size: 12px; }
+p.bad { margin: 0 0 8px; }
+
 footer { max-width: 960px; margin: 12px auto 0; color: var(--hint); font-size: 12px; }

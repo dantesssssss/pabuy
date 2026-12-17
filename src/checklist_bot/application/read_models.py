@@ -1,11 +1,18 @@
 """Read-only views returned by queries and services, shaped for display."""
 
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, datetime
 from uuid import UUID
 
-from checklist_bot.domain.entities import Checklist, ListItem, Offer, ThankYouPhrase, User
-from checklist_bot.domain.enums import ListType, MemberRole
+from checklist_bot.domain.entities import (
+    Checklist,
+    DealRun,
+    ListItem,
+    Offer,
+    ThankYouPhrase,
+    User,
+)
+from checklist_bot.domain.enums import ListType, MemberRole, Store
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -191,3 +198,47 @@ class UsageTotals:
     lists_changed_this_week: int
     open_items: int
     completed_items: int
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ModelUsage:
+    """Requests to the AI model in one quota day, by API key number (from 1, never the key
+    itself), and when keys ran out of quota that day."""
+
+    day: date
+    requests: dict[int, int]
+    used_up: dict[int, datetime]
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class StoreDeals:
+    """A store's leaflets and offers that have not ended, and the lists that watch it."""
+
+    store: Store
+    leaflets: int
+    offers: int
+    lists: int
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class KeyUse:
+    """One API key's use today: by the deals job, by the bot (matching on demand), and when
+    it ran out, if it did."""
+
+    number: int
+    job_requests: int
+    bot_requests: int
+    used_up_at: datetime | None
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class DealSearchView:
+    """Deal search for the admin's dashboard. ``on`` is False without an API key."""
+
+    on: bool
+    runs: list[DealRun]  # the latest, newest first
+    overdue: bool  # on, and no run has finished for over a day
+    stores: list[StoreDeals]
+    muted_items: int
+    quota_day: date
+    keys: list[KeyUse]

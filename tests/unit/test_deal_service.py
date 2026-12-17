@@ -20,7 +20,7 @@ from checklist_bot.application.services.deal_service import (
     MatchBudget,
     find_candidates,
 )
-from checklist_bot.domain.entities import Leaflet, ListItem, ListMember, Offer, User
+from checklist_bot.domain.entities import DealRun, Leaflet, ListItem, ListMember, Offer, User
 from checklist_bot.domain.enums import ListType, Store
 from checklist_bot.domain.exceptions import (
     DealsNotAvailableError,
@@ -934,3 +934,32 @@ async def test_to_do_lists_have_no_deal_messages_to_switch(h: Harness) -> None:
     with pytest.raises(DealsNotAvailableError):
         await h.service.set_deal_messages(actor=anna, item_id=item.id, on=False)
     assert h.deals.muted == set()
+
+
+async def test_a_run_of_the_job_is_kept_for_thirty_days(h: Harness) -> None:
+    def a_run(started_at: datetime) -> DealRun:
+        return DealRun.record(
+            started_at=started_at,
+            finished_at=started_at + timedelta(minutes=1),
+            leaflets_imported=0,
+            offers_imported=0,
+            leaflets_deleted=0,
+            leaflets_postponed=0,
+            lists_matched=0,
+            lists_postponed=0,
+            lists_told=None,
+            quota_exhausted=False,
+            failures=[],
+            quota_day=TODAY,
+            model_requests={1: 2},
+            keys_used_up={},
+        )
+
+    old = a_run(START - deal_service.RUNS_KEPT - timedelta(minutes=1))
+    kept = a_run(START - deal_service.RUNS_KEPT)
+    h.deals.runs = [old, kept]
+
+    await h.service.record_run(a_run(START))
+
+    assert [run.started_at for run in h.deals.runs] == [kept.started_at, START]
+    assert h.uow.commits == 1

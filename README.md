@@ -127,7 +127,8 @@ In a private chat with the bot:
   **✅ Add** and **❌ Reject**, and added phrases join the random pick. The admin's
   `/settings` also lists the suggestions waiting.
 - The admin's `/settings` (and menu button) open **📊 Dashboard**, a Telegram Mini App with
-  usage totals and the bot's health, on the phone or in Telegram on a laptop. Counts only.
+  usage totals, deal search runs, Gemini use per key and the bot's health, on the phone or in
+  Telegram on a laptop. Counts only.
 
 Both people must have started the bot. Opening the invitation link takes care of that.
 
@@ -186,7 +187,8 @@ uv run alembic upgrade head      # apply migrations
 | Deal search: a message to members, at noon, when new leaflets bring deals for their items | Done |
 | Deal search: members mute deal messages about single items | Done |
 | Admin dashboard in Telegram: usage totals and the bot's health | Done |
-| Admin dashboard: deal search runs and Gemini use; deciding on suggested phrases | Planned |
+| Admin dashboard: deal search runs and Gemini use per key | Done |
+| Admin dashboard: deciding on suggested phrases | Planned |
 
 ## Documentation
 

@@ -12,6 +12,7 @@ from uuid import UUID
 from checklist_bot.application.read_models import ChecklistSummary
 from checklist_bot.domain.entities import (
     Checklist,
+    DealRun,
     Invitation,
     Leaflet,
     ListItem,
@@ -226,6 +227,7 @@ class FakeDealRepository:
         self.matches: dict[UUID, list[UUID]] = {}  # item ID to offer IDs
         self.match_times: dict[UUID, datetime | None] = {}
         self.saved_at: dict[UUID, datetime] = {}  # offer ID to when it was saved
+        self.runs: list[DealRun] = []
         self.notified_at: dict[tuple[UUID, Store], datetime] = {}
         self.words: dict[UUID, list[str]] = {}  # item ID to its search words
         self.muted: set[UUID] = set()  # item IDs
@@ -239,6 +241,12 @@ class FakeDealRepository:
 
     async def offers_of(self, leaflet_id: UUID) -> list[Offer]:
         return [replace(o) for o in self.offers.values() if o.leaflet_id == leaflet_id]
+
+    async def add_run(self, run: DealRun) -> None:
+        self.runs.append(replace(run))
+
+    async def delete_runs_before(self, at: datetime) -> None:
+        self.runs = [run for run in self.runs if run.started_at >= at]
 
     async def save_leaflet(self, leaflet: Leaflet, offers: Sequence[Offer]) -> None:
         self.leaflets[leaflet.id] = replace(leaflet)

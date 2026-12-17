@@ -10,6 +10,7 @@ from checklist_bot.domain.entities.checklist import (
     MAX_MEMBERS_PER_LIST,
     Checklist,
 )
+from checklist_bot.domain.entities.deal_run import DealRun
 from checklist_bot.domain.entities.deals import Leaflet, Offer
 from checklist_bot.domain.entities.invitation import Invitation
 from checklist_bot.domain.entities.list_item import ListItem
@@ -22,6 +23,7 @@ __all__ = [
     "MAX_LISTS_PER_USER",
     "MAX_MEMBERS_PER_LIST",
     "Checklist",
+    "DealRun",
     "Invitation",
     "Leaflet",
     "ListItem",
