@@ -59,6 +59,7 @@ Then edit `.env`:
 | `GEMINI_MODEL` | no       | `gemini-3.5-flash-lite`                  | Model that reads leaflet pages and matches list items with offers |
 | `GEMINI_MIN_INTERVAL_SECONDS` | no | `4`                           | Spacing between Gemini requests, for the free tier's per-minute limit |
 | `ALERT_CHAT_ID` | no      | empty                                    | Your Telegram ID: you approve the thank-you phrases users suggest, and on a server the alerts go to you. Empty: nobody can suggest phrases. |
+| `HEALTH_PORT`  | no       | empty (8080 on a server)                 | Port of a health page on 127.0.0.1, `/health`: 200 while the bot hears from Telegram, for a server's monitoring (Azure's VM health state). Empty: no health page. |
 
 Environment variables override `.env`. Run commands from the project root, because both
 `.env` and the default SQLite path are resolved relative to the current directory.
