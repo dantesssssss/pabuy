@@ -1,4 +1,5 @@
-"""Deal search: choosing a shopping list's stores, and its Deals screen."""
+"""Deal search: choosing a shopping list's stores, its Deals screen, and which items
+new-deal messages name."""
 
 from aiogram import Bot, F, Router, html
 from aiogram.enums import ChatType
@@ -14,15 +15,20 @@ from checklist_bot.presentation.telegram.handlers.errors import GENERIC_ERROR
 from checklist_bot.presentation.telegram.handlers.lists import show_checklist
 from checklist_bot.presentation.telegram.keyboards.checklists import DealStores, ShowDeals
 from checklist_bot.presentation.telegram.keyboards.deals import (
+    SetDealMessages,
     SetDealStore,
+    ShowDealMessages,
     TurnOffDeals,
     back_keyboard,
+    deal_messages_keyboard,
     deals_keyboard,
     stores_keyboard,
 )
 from checklist_bot.presentation.telegram.messaging import edit_or_send
 from checklist_bot.presentation.telegram.texts import (
     LOOKING_FOR_DEALS,
+    deal_messages_line,
+    deal_messages_text,
     deal_stores_line,
     deals_text,
     looking_for_deals_text,
@@ -38,6 +44,8 @@ def create_router() -> Router:
     router.callback_query.register(set_store, SetDealStore.filter())
     router.callback_query.register(turn_off, TurnOffDeals.filter())
     router.callback_query.register(show_deals, ShowDeals.filter())
+    router.callback_query.register(show_deal_messages, ShowDealMessages.filter())
+    router.callback_query.register(set_deal_messages, SetDealMessages.filter())
     return router
 
 
@@ -127,3 +135,34 @@ async def show_deals(
             return
         raise
     await edit_or_send(callback, deals_text(view), deals_keyboard(view.checklist))
+
+
+async def show_deal_messages(
+    callback: CallbackQuery,
+    callback_data: ShowDealMessages,
+    current_user: User,
+    deal_service: DealService | None = None,
+) -> None:
+    service = _available(deal_service)
+    view = await service.deal_messages(actor=current_user, list_id=callback_data.list_id)
+    await edit_or_send(callback, deal_messages_text(view), deal_messages_keyboard(view))
+    await callback.answer()
+
+
+async def set_deal_messages(
+    callback: CallbackQuery,
+    callback_data: SetDealMessages,
+    bot: Bot,
+    current_user: User,
+    change_digests: ChangeDigests,
+    deal_service: DealService | None = None,
+) -> None:
+    service = _available(deal_service)
+    change, view, item = await service.set_deal_messages(
+        actor=current_user, item_id=callback_data.item_id, on=callback_data.on
+    )
+    change_digests.report(
+        bot, change, current_user, deal_messages_line(item.title, on=callback_data.on)
+    )
+    await edit_or_send(callback, deal_messages_text(view), deal_messages_keyboard(view))
+    await callback.answer()

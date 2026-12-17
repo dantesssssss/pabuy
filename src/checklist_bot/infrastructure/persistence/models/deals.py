@@ -123,3 +123,15 @@ class ItemSearchWordsModel(Base):
     )
     # Folded words; an empty list when the model had none worth keeping.
     words: Mapped[list[str]] = mapped_column(JSON)
+
+
+class MutedDealItemModel(Base):
+    """A list item its list's members get no new-deal messages about. It keeps its 🏷 price
+    and its offers on the Deals screen. Goes when the item does."""
+
+    __tablename__ = "muted_deal_items"
+
+    item_id: Mapped[UUID] = mapped_column(
+        ForeignKey("list_items.id", ondelete="CASCADE"), primary_key=True
+    )
+    muted_at: Mapped[datetime] = mapped_column(UtcDateTime)

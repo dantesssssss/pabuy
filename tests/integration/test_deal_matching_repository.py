@@ -7,7 +7,11 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from checklist_bot.domain.entities import Checklist, Leaflet, ListItem, ListMember, Offer, User
 from checklist_bot.domain.enums import ListType, Store
-from checklist_bot.infrastructure.persistence.models import ItemDealModel, ListDealStoreModel
+from checklist_bot.infrastructure.persistence.models import (
+    ItemDealModel,
+    ListDealStoreModel,
+    MutedDealItemModel,
+)
 from checklist_bot.infrastructure.persistence.repositories.checklist_repository import (
     SqlAlchemyChecklistRepository,
     SqlAlchemyItemRepository,
@@ -322,3 +326,28 @@ async def test_search_words_are_saved_per_item_and_go_with_it(
 
         await items.delete(milk.id)
         assert await deals.search_words([milk.id]) == {}
+
+
+async def test_muted_items_are_kept_per_list_and_go_with_their_item(
+    session_factory: SessionFactory,
+) -> None:
+    async with session_factory() as session, session.begin():
+        groceries, [milk, bread] = await shopping_list(session, "Mleko", "Chleb")
+        other, [other_milk] = await shopping_list(session, "Mleko 2")
+        deals = SqlAlchemyDealRepository(session)
+
+        assert await deals.set_muted(milk.id, True, at=NOW) is True
+        assert await deals.set_muted(milk.id, True, at=LATER) is False  # already muted
+        assert await deals.set_muted(other_milk.id, True, at=NOW) is True
+        assert await deals.set_muted(bread.id, False, at=NOW) is False  # never muted
+        assert await deals.muted_items(groceries.id) == {milk.id}
+        assert await deals.muted_items(other.id) == {other_milk.id}
+
+        assert await deals.set_muted(other_milk.id, False, at=NOW) is True
+        assert await deals.muted_items(other.id) == set()
+
+        await SqlAlchemyItemRepository(session).delete(milk.id)
+        await session.flush()
+        assert await deals.muted_items(groceries.id) == set()
+        left = await session.scalar(select(func.count()).select_from(MutedDealItemModel))
+        assert left == 0

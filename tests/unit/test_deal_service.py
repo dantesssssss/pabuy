@@ -22,7 +22,11 @@ from checklist_bot.application.services.deal_service import (
 )
 from checklist_bot.domain.entities import Leaflet, ListItem, ListMember, Offer, User
 from checklist_bot.domain.enums import ListType, Store
-from checklist_bot.domain.exceptions import DealsNotAvailableError, ListNotFoundError
+from checklist_bot.domain.exceptions import (
+    DealsNotAvailableError,
+    ItemNotFoundError,
+    ListNotFoundError,
+)
 from fakes import (
     FakeChecklistRepository,
     FakeDealRepository,
@@ -810,3 +814,123 @@ async def test_candidates_are_the_most_specific_and_cheapest_running_and_later_f
         "Serek homogenizowany",  # only "ser" found it, so after every "ser zolty" find
         "Ser żółty Królewski",  # next week's: never crowded out by today's
     ]
+
+
+# --- Muting deal messages per item ---
+
+
+async def test_any_member_mutes_an_item_for_everyone_and_the_others_hear_of_it(
+    h: Harness,
+) -> None:
+    anna, list_id = await shared_groceries(h, "Mleko", "Chleb")
+    boris = h.users.users[2]
+    mleko = await h.item(list_id, "Mleko")
+
+    change, view, item = await h.service.set_deal_messages(actor=boris, item_id=mleko.id, on=False)
+
+    assert [u.first_name for u in change.notify] == ["Anna"]
+    assert item.title == "Mleko"
+    assert view.muted == {mleko.id}
+    assert [i.title for i in view.items] == ["Mleko", "Chleb"]
+    seen_by_anna = await h.service.deal_messages(actor=anna, list_id=list_id)
+    assert seen_by_anna.muted == {mleko.id}
+
+
+async def test_a_muted_item_is_left_out_of_messages_but_keeps_its_deals(h: Harness) -> None:
+    anna, list_id = await shared_groceries(h, "Mleko", "Chleb")
+    mleko = await h.item(list_id, "Mleko")
+    await h.service.set_deal_messages(actor=anna, item_id=mleko.id, on=False)
+    await h.offer("Mleko 1 l")
+    await h.offer("Chleb 500 g")
+    await h.service.match_lists()
+
+    [notice] = await h.service.new_deal_notices()
+
+    assert [item.title for item, _ in notice.deals] == ["Chleb"]
+    view = await h.service.deals(actor=anna, list_id=list_id)
+    assert [o.product for o in view.offers[mleko.id]] == ["Mleko 1 l"]
+
+
+async def test_a_list_whose_only_news_is_muted_gets_no_message(h: Harness) -> None:
+    anna, list_id = await shared_groceries(h, "Mleko")
+    mleko = await h.item(list_id, "Mleko")
+    await h.service.set_deal_messages(actor=anna, item_id=mleko.id, on=False)
+    await h.offer("Mleko 1 l")
+    await h.service.match_lists()
+
+    assert await h.service.new_deal_notices() == []
+
+
+async def test_turning_messages_back_on_announces_only_what_comes_after(h: Harness) -> None:
+    anna, list_id = await shared_groceries(h, "Mleko")
+    mleko = await h.item(list_id, "Mleko")
+    await h.service.set_deal_messages(actor=anna, item_id=mleko.id, on=False)
+    await h.offer("Mleko 1 l")
+    await h.service.match_lists()
+    await h.service.new_deal_notices()  # the muted news counts as told
+
+    h.tick()
+    change, view, _ = await h.service.set_deal_messages(actor=anna, item_id=mleko.id, on=True)
+    assert view.muted == frozenset()
+    assert [u.first_name for u in change.notify] == ["Boris"]
+    assert await h.service.new_deal_notices() == []
+
+    h.tick()
+    await h.offer("Mleko 2 l", 449)
+    await h.service.match_lists()
+    [notice] = await h.service.new_deal_notices()
+    assert [[o.product for o in offers] for _, offers in notice.deals] == [["Mleko 2 l"]]
+
+
+async def test_muting_an_item_already_muted_tells_no_one(h: Harness) -> None:
+    anna, list_id = await shared_groceries(h, "Mleko")
+    mleko = await h.item(list_id, "Mleko")
+    await h.service.set_deal_messages(actor=anna, item_id=mleko.id, on=False)
+
+    change, view, _ = await h.service.set_deal_messages(actor=anna, item_id=mleko.id, on=False)
+
+    assert change.notify == []
+    assert view.muted == {mleko.id}
+
+
+async def test_the_switches_list_only_open_items(h: Harness) -> None:
+    anna, list_id = await shared_groceries(h, "Mleko", "Chleb")
+    chleb = await h.item(list_id, "Chleb")
+    await h.lists.set_item_completed(actor=anna, item_id=chleb.id, completed=True)
+
+    view = await h.service.deal_messages(actor=anna, list_id=list_id)
+
+    assert [item.title for item in view.items] == ["Mleko"]
+
+
+async def test_only_members_switch_an_items_messages(h: Harness) -> None:
+    _, list_id = await shared_groceries(h, "Mleko")
+    mleko = await h.item(list_id, "Mleko")
+    stranger = h.user(3, "Eve")
+
+    with pytest.raises(ItemNotFoundError):
+        await h.service.set_deal_messages(actor=stranger, item_id=mleko.id, on=False)
+    with pytest.raises(ListNotFoundError):
+        await h.service.deal_messages(actor=stranger, list_id=list_id)
+    assert h.deals.muted == set()
+
+
+async def test_switching_a_removed_item_says_it_is_gone(h: Harness) -> None:
+    anna, list_id = await shared_groceries(h, "Mleko")
+    mleko = await h.item(list_id, "Mleko")
+    await h.lists.remove_item(actor=anna, item_id=mleko.id)
+
+    with pytest.raises(ItemNotFoundError):
+        await h.service.set_deal_messages(actor=anna, item_id=uuid4(), on=False)
+    with pytest.raises(ItemNotFoundError):
+        await h.service.set_deal_messages(actor=anna, item_id=mleko.id, on=False)
+
+
+async def test_to_do_lists_have_no_deal_messages_to_switch(h: Harness) -> None:
+    anna = h.user(1, "Anna")
+    list_id = await h.new_list(anna, "Call mum", list_type=ListType.TODO)
+    item = await h.item(list_id, "Call mum")
+
+    with pytest.raises(DealsNotAvailableError):
+        await h.service.set_deal_messages(actor=anna, item_id=item.id, on=False)
+    assert h.deals.muted == set()

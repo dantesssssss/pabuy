@@ -56,7 +56,7 @@ outer middlewares → router filters → inner middlewares → handler
   | `start.py` | `/start` without a payload. |
   | `lists.py` | `/lists`, `/newlist`, the name while creating or renaming a list, and the list buttons. |
   | `members.py` | The members screen: remove a member, leave a list. |
-  | `deals.py` | Deal search: the stores screen and the Deals screen of a shopping list. Included even without a Gemini key, to refuse buttons left from before. |
+  | `deals.py` | Deal search: the stores screen, the Deals screen of a shopping list, and its 🔔 Deal messages switches. Included even without a Gemini key, to refuse buttons left from before. |
   | `thanks.py` | The thanks buttons under change messages: a thank-you shown, sent, or a message of one's own (§7). |
   | `settings.py` | `/settings`; suggesting a thank-you phrase; the admin's ✅ Add / ❌ Reject and review screen. |
   | `items.py` | Item buttons, and **any other plain text**, which adds items. Must stay last. |
@@ -164,10 +164,23 @@ Pick the stores you shop at…       At Lidl, Biedronka
 (item names go to Google Gemini)   Milk
 [ ✅ Lidl      ]                    • Lidl: Mleko 1 l — 2,79 zł (was 3,79 zł), until Sun 20.12
 [ ✅ Biedronka ]                    No deals for Bread.
-[ ⬜ Auchan    ] … Rossmann, Hebe   [ ⚙️ Stores ] [ ⬅️ Back ]
-[ 🏷 Show deals ] [ 🚫 Turn off ]
+[ ⬜ Auchan    ] … Rossmann, Hebe   [ 🔔 Deal messages ]
+[ 🏷 Show deals ] [ 🚫 Turn off ]  [ ⚙️ Stores ] [ ⬅️ Back ]
+[ ⬅️ Back ]
+
+Deal messages screen (from the Deals screen, or 🔕 Mute items under a new-deals message):
+🔔 Deal messages for 🛒 Groceries
+New-deals messages name the items marked 🔔. Tap an item to turn its messages off (🔕) or
+back on, for everyone on the list. It keeps its 🏷 price and its offers on the Deals screen.
+[ 🔔 Milk ] [ 🔕 Bread ]
+[ 🔔 Coffee ]
 [ ⬅️ Back ]
 ```
+
+A switch is `SetDealMessages` with the item's ID only: the service finds the item's list,
+checks under the list's lock that the item is still there and that the tapper is a member,
+and tells the other members ("🔕 turned off deal messages for Bread") like any list change.
+Back goes to the Deals screen.
 
 - Item titles live in the buttons, not in the message text, so a list never approaches the
   4096-character message limit.
@@ -182,6 +195,7 @@ Pick the stores you shop at…       At Lidl, Biedronka
   | Edit mode | 50 open + 20 completed + Rename + Delete list + Done |
   | Members | Invite + 9 editors (`MAX_MEMBERS_PER_LIST` is 10) + Back |
   | Stores | 5 stores + Show deals + Turn off + Back |
+  | Deal messages | 50 open items (`MAX_ACTIVE_ITEMS`) + Back |
 
   The Deals screen puts offers in the message text, so it is the one screen that could
   pass 4096 characters: it shows at most 3 offers per item, shortens long product names,
@@ -226,6 +240,8 @@ Tapping a callback button sends a `callback_query` carrying the button's `callba
   | `DealStores` | `ds` | `list_id` | 35 bytes |
   | `SetDealStore` | `dw` | `list_id`, `store`, `watch` | 47 bytes |
   | `TurnOffDeals` | `dx` | `list_id` | 35 bytes |
+  | `ShowDealMessages` | `dm` | `list_id` | 35 bytes |
+  | `SetDealMessages` | `dn` | `item_id`, `on` | 37 bytes: the list comes from the item, as two UUIDs would not fit |
   | `Thank` | `ty` | `list_id`, `telegram_id`, `instead_of` (-1 = none) | 57 bytes: phrase numbers have at most 4 digits |
   | `SendThanks` | `tx` | `list_id`, `telegram_id`, `index` | 57 bytes |
   | `WriteThanks` | `tw` | `list_id`, `telegram_id`, `from_preview` | 54 bytes |
@@ -452,12 +468,14 @@ of its own on the same token, after it has closed the database, through
 🏷 New deals for 🛒 Groceries
 Milk · Lidl: Mleko UHT 1 l — 2,79 zł (was 3,79 zł), until Sun 20.12 (and 1 more)
 Coffee · Biedronka: Kawa ziarnista — 24,99 zł, from Thu 18.12 to Sun 21.12
-[ 🏷 Show deals ]
+[ 🏷 Show deals ] [ 🔕 Mute items ]
 ```
 
-At most ten items, each with its cheapest new offer; the rest are counted. **🏷 Show deals**
-is the same `ShowDeals` callback as on the list, handled by the bot like any other tap: it
-checks membership again and turns the message into the Deals screen.
+At most ten items, each with its cheapest new offer; the rest are counted. Items whose
+messages a member muted are left out, and a list with only those sends none. **🏷 Show
+deals** is the same `ShowDeals` callback as on the list, handled by the bot like any other
+tap: it checks membership again and turns the message into the Deals screen. **🔕 Mute
+items** turns it into the Deal messages screen (§ deals screens above) the same way.
 
 ## 8. Formatting and escaping
 

@@ -138,7 +138,14 @@ decorations are left out, even when they are in the same leaflet.
   one message per list naming each item's cheapest new offer, with a **🏷 Show deals**
   button. Only offers saved since the members were last told count, so nothing is
   announced twice, and offers already there when a store was chosen are not announced.
-  There is no way to turn the messages off yet, short of turning deal search off.
+  Messages about one item can be turned off (FR-23a); all of them only by turning deal
+  search off.
+- **FR-23a** Any member can turn off new-deal messages about single items, and back on, for
+  everyone on the list. **Implemented**: **🔕 Mute items** under a new-deals message, or
+  **🔔 Deal messages** on the Deals screen, opens a screen with a 🔔/🔕 switch per open item.
+  The other members are told, as of any list change. A muted item keeps its 🏷 price and its
+  offers on the Deals screen; it is only left out of the messages. Turning its messages back
+  on does not announce the deals that came while they were off.
 - **FR-24** Without a Gemini API key on the server, deal search is off and the bot shows
   nothing about it. **Implemented.**
 
@@ -184,7 +191,7 @@ decorations are left out, even when they are in the same leaflet.
 | UC-10 | Delete a list | Owner | **✏️ Edit** → **🗑 Delete list**, then confirms. The bot deletes the list for everyone. **Implemented.** |
 | UC-11 | Manage members | Owner | **👥 Members**, then **❌ Remove** and confirm. The removed member is told. Editors see **🚪 Leave list** instead. **Implemented.** |
 | UC-12 | Find deals | Member | On a shopping list, **🏷 Find deals**, then ticks stores. Items on offer get a 🏷 with the price; **🏷 Deals** lists the offers. **Implemented.** |
-| UC-13 | Hear of new deals | Member | The day's new leaflets have offers for open items: at noon every member gets "🏷 New deals for 🛒 Groceries" and can tap **🏷 Show deals**. **Implemented.** |
+| UC-13 | Hear of new deals | Member | The day's new leaflets have offers for open items: at noon every member gets "🏷 New deals for 🛒 Groceries" and can tap **🏷 Show deals**, or **🔕 Mute items** to stop hearing about some of them. **Implemented.** |
 
 ### Telegram constraint that shapes UC-7, UC-8 and UC-9
 
@@ -267,3 +274,6 @@ Candidates, not commitments:
 - *When members hear of new deals* (2026-12-17): from 12:00 Polish time, not straight after
   the morning import (about 09:40). The import stays at 09:30, when Gemini's daily quota
   starts again; the job runs again at noon to send the messages.
+- *Muting deal messages* (2026-12-17): per item, one switch for the whole list that any
+  member may flip, from the new-deals message and from the Deals screen. Muting only stops
+  the messages: the item keeps its 🏷 price and its offers on the Deals screen.
