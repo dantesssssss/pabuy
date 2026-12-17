@@ -118,15 +118,24 @@ class SqlAlchemyDealRepository:
         watched = exists().where(ListDealStoreModel.list_id == ChecklistModel.id)
         rows = await self._session.scalars(
             select(ChecklistModel.id)
-            .where(watched, ChecklistModel.deals_matched_at.is_not(None), ~_needs_matching())
+            .where(watched, ChecklistModel.deals_matched_at.is_not(None))
             .order_by(ChecklistModel.id)
         )
         return list(rows)
 
+    async def matched_at(self, list_id: UUID) -> datetime | None:
+        matched_at: datetime | None = await self._session.scalar(
+            select(ChecklistModel.deals_matched_at).where(ChecklistModel.id == list_id)
+        )
+        return matched_at
+
     async def set_notified_at(
         self, list_id: UUID, at: datetime, *, stores: Collection[Store] | None = None
     ) -> None:
-        query = update(ListDealStoreModel).where(ListDealStoreModel.list_id == list_id)
+        notified_at = ListDealStoreModel.notified_at
+        query = update(ListDealStoreModel).where(
+            ListDealStoreModel.list_id == list_id, or_(notified_at.is_(None), notified_at < at)
+        )
         if stores is not None:
             query = query.where(ListDealStoreModel.store.in_(stores))
         await self._session.execute(query.values(notified_at=at))

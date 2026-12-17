@@ -203,8 +203,12 @@ class DealRepository(Protocol):
         ...
 
     async def lists_to_tell(self) -> list[UUID]:
-        """Lists whose members can be told about new deals: they watch stores and are
-        matched, so that ``new_deals`` covers every offer saved so far."""
+        """Lists whose members can be told about new deals: they watch stores and have been
+        matched, whether due again or not."""
+        ...
+
+    async def matched_at(self, list_id: UUID) -> datetime | None:
+        """When the list's last match read its items; None if it is not matched."""
         ...
 
     async def new_deals(self, list_id: UUID, *, today: date) -> dict[UUID, list[Offer]]:
@@ -216,7 +220,7 @@ class DealRepository(Protocol):
         self, list_id: UUID, at: datetime, *, stores: Collection[Store] | None = None
     ) -> None:
         """The list's members know of the deals in offers saved up to ``at`` by ``stores``
-        (by default every store the list watches)."""
+        (by default every store the list watches). It never moves a store's time back."""
         ...
 
     async def search_words(self, item_ids: Collection[UUID]) -> dict[UUID, list[str]]:

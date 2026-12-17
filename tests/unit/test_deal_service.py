@@ -369,7 +369,7 @@ async def test_the_daily_job_matches_every_list_that_is_due(h: Harness) -> None:
     assert report.matched == 2
     assert [items for items, _ in h.matcher.calls] == [["Mleko"], ["Masło"]]
     assert await h.deals.lists_needing_matching() == []
-    assert off not in h.deals.matched_at
+    assert off not in h.deals.match_times
 
 
 async def test_the_daily_job_reports_a_failed_list_and_stops_at_the_quota(h: Harness) -> None:
@@ -561,6 +561,65 @@ async def test_a_list_not_matched_yet_is_told_on_a_later_run(h: Harness) -> None
     await h.service.match_lists()
     [notice] = await h.service.new_deal_notices()
     assert [item.title for item, _ in notice.deals] == ["Mleko"]
+
+
+async def test_news_a_list_was_matched_with_is_told_though_it_changed_since(
+    h: Harness,
+) -> None:
+    anna, list_id = await shared_groceries(h, "Mleko")
+    await h.offer("Mleko 1 l")
+    await h.service.match_lists()  # the morning run, which tells no one yet
+
+    # Before noon: an item is added and a new leaflet comes, but Gemini is busy at noon.
+    h.tick()
+    h.matcher.words["Chleb"] = "Chleb"
+    await h.lists.add_items(actor=anna, list_id=list_id, titles=["Chleb"])
+    await h.offer("Chleb 500 g")
+    h.matcher.failure = ExtractionError("Gemini answered HTTP 503")
+    await h.service.match_lists()
+
+    [notice] = await h.service.new_deal_notices()
+    assert [(item.title, [o.product for o in offers]) for item, offers in notice.deals] == [
+        ("Mleko", ["Mleko 1 l"])
+    ]
+
+    # The leaflet saved after that match is news once the list is matched again.
+    h.tick()
+    h.matcher.failure = None
+    await h.service.match_lists()
+    [notice] = await h.service.new_deal_notices()
+    assert [(item.title, [o.product for o in offers]) for item, offers in notice.deals] == [
+        ("Chleb", ["Chleb 500 g"])
+    ]
+
+
+async def test_an_item_added_after_the_match_news_came_from_counts_as_told(
+    h: Harness,
+) -> None:
+    """Chosen with the user (2026-12-17): the morning news goes out at noon even when Gemini
+    cannot match the list again; an offer from before that match is then no news for an item
+    added after it, as for any item added after the members were told."""
+    anna, list_id = await shared_groceries(h, "Mleko")
+    await h.offer("Mleko 1 l")
+    await h.offer("Chleb 500 g")
+    await h.service.match_lists()
+
+    h.tick()
+    h.matcher.words["Chleb"] = "Chleb"
+    await h.lists.add_items(actor=anna, list_id=list_id, titles=["Chleb"])
+    h.matcher.failure = ExtractionError("Gemini answered HTTP 503")
+    await h.service.match_lists()
+    [notice] = await h.service.new_deal_notices()
+    assert [item.title for item, _ in notice.deals] == ["Mleko"]
+
+    h.tick()
+    h.matcher.failure = None
+    await h.service.match_lists()
+    assert await h.service.new_deal_notices() == []
+    view = await h.service.deals(actor=anna, list_id=list_id)
+    assert [o.product for o in view.offers[(await h.item(list_id, "Chleb")).id]] == [
+        "Chleb 500 g"
+    ]  # still on the Deals screen
 
 
 async def test_an_old_offer_found_for_a_new_item_is_no_news(h: Harness) -> None:

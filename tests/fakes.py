@@ -224,7 +224,7 @@ class FakeDealRepository:
         self.leaflets: dict[UUID, Leaflet] = {}
         self.offers: dict[UUID, Offer] = {}
         self.matches: dict[UUID, list[UUID]] = {}  # item ID to offer IDs
-        self.matched_at: dict[UUID, datetime | None] = {}
+        self.match_times: dict[UUID, datetime | None] = {}
         self.saved_at: dict[UUID, datetime] = {}  # offer ID to when it was saved
         self.notified_at: dict[tuple[UUID, Store], datetime] = {}
         self.words: dict[UUID, list[str]] = {}  # item ID to its search words
@@ -294,18 +294,18 @@ class FakeDealRepository:
             kept = [o for o in dict.fromkeys(offer_ids) if o in self.offers]
             if item_id in items and kept:
                 self.matches[item_id] = kept
-        self.matched_at[list_id] = matched_at
+        self.match_times[list_id] = matched_at
 
     async def forget_matches(self, list_id: UUID) -> None:
         for item in await self._items.for_list(list_id):
             self.matches.pop(item.id, None)
-        self.matched_at[list_id] = None
+        self.match_times[list_id] = None
 
     async def needs_matching(self, list_id: UUID) -> bool:
         checklist = self._checklists.lists.get(list_id)
         if checklist is None or not checklist.deal_stores:
             return False
-        matched_at = self.matched_at.get(list_id)
+        matched_at = self.match_times.get(list_id)
         if matched_at is None:
             return True
         items = await self._items.for_list(list_id)
@@ -321,10 +321,11 @@ class FakeDealRepository:
         return [
             list_id
             for list_id, checklist in self._checklists.lists.items()
-            if checklist.deal_stores
-            and self.matched_at.get(list_id) is not None
-            and not await self.needs_matching(list_id)
+            if checklist.deal_stores and self.match_times.get(list_id) is not None
         ]
+
+    async def matched_at(self, list_id: UUID) -> datetime | None:
+        return self.match_times.get(list_id)
 
     async def new_deals(self, list_id: UUID, *, today: date) -> dict[UUID, list[Offer]]:
         watched = self._checklists.lists[list_id].deal_stores
@@ -341,7 +342,9 @@ class FakeDealRepository:
         self, list_id: UUID, at: datetime, *, stores: Collection[Store] | None = None
     ) -> None:
         for store in self._checklists.lists[list_id].deal_stores if stores is None else stores:
-            self.notified_at[(list_id, store)] = at
+            since = self.notified_at.get((list_id, store))
+            if since is None or since < at:
+                self.notified_at[(list_id, store)] = at
 
     async def search_words(self, item_ids: Collection[UUID]) -> dict[UUID, list[str]]:
         return {i: list(self.words[i]) for i in item_ids if i in self.words}

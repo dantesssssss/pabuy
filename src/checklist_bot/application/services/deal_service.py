@@ -193,18 +193,26 @@ class DealService:
 
     async def new_deal_notices(self) -> list[DealNotice]:
         """Deals for open items in offers saved since each list's members were last told,
-        and the members to tell (the daily job, after matching). Every list told about counts
-        as told, deals or not, so no offer is announced twice; lists not matched since their
-        offers changed wait for a later run, so none is skipped either."""
-        told_at = self._clock()
-        today = store_date(told_at)
+        and the members to tell (the daily job, after matching).
+
+        Each matched list is told what its last match found, even if it changed since and
+        could not be matched again (Gemini busy or out of quota): its morning news does not
+        wait for that. It counts as told up to that match, deals or not, so no offer is
+        announced twice, and offers saved since, not matched yet, stay news for later. An
+        item added after that match counts as added after its members were told: an offer
+        from before the match is no news for it, even once it is matched."""
+        today = store_date(self._clock())
         notices: list[DealNotice] = []
         for list_id in await self._deals.lists_to_tell():
+            # The match and its time are read under the list's lock: a match saved in between
+            # (someone opening the Deals screen) would be told but not counted as told.
+            await self._checklists.lock(list_id)
+            matched_at = await self._deals.matched_at(list_id)
             checklist = await self._checklists.get(list_id)
-            if checklist is None:
+            if checklist is None or matched_at is None:
                 continue
             new = await self._deals.new_deals(list_id, today=today)
-            await self._deals.set_notified_at(list_id, told_at)
+            await self._deals.set_notified_at(list_id, matched_at)
             items = [
                 item
                 for item in await self._items.for_list(list_id)
