@@ -52,11 +52,15 @@ def create_router() -> Router:
 
 
 async def settings_command(
-    message: Message, state: FSMContext, current_user: User, thanks_service: ThanksService
+    message: Message,
+    state: FSMContext,
+    current_user: User,
+    thanks_service: ThanksService,
+    dashboard_url: str | None = None,
 ) -> None:
     await state.set_state(None)
     view = await thanks_service.settings(current_user)
-    await message.answer(settings_text(view), reply_markup=settings_keyboard(view))
+    await message.answer(settings_text(view), reply_markup=settings_keyboard(view, dashboard_url))
 
 
 async def start_suggesting(

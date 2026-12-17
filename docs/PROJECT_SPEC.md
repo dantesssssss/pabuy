@@ -30,7 +30,7 @@ interaction happens in private chats with the bot.
 | **Member** | A user who belongs to a list, with exactly one role in that list. |
 | **OWNER**  | The member who created the list. Every list has exactly one owner. |
 | **EDITOR** | A member who joined through an invitation. |
-| **Admin**  | The person running the bot: the Telegram ID in `ALERT_CHAT_ID`, who also gets the server's alerts. Approves the thank-you phrases users suggest (FR-26). Not a list role. |
+| **Admin**  | The person running the bot: the Telegram ID in `ALERT_CHAT_ID`, who also gets the server's alerts. Approves the thank-you phrases users suggest (FR-26) and opens the admin dashboard (FR-27). Not a list role. |
 
 Roles are per list: the same person can own one list and edit another.
 
@@ -175,6 +175,22 @@ decorations are left out, even when they are in the same leaflet.
     every tap. Without `ALERT_CHAT_ID`, suggesting is off and `/settings` has nothing to
     set.
 
+### 3.6 Administration
+
+- **FR-27** The admin can see how the bot is doing on their phone and laptop, without the
+  server. **Implemented** (stage 1 of 3): a Telegram Mini App, opened with **📊 Dashboard**
+  in the admin's `/settings` or the menu button next to their message field, in Telegram on
+  the phone, Telegram Desktop or web.telegram.org.
+  - **Usage:** users (joined this week, active today and this week), lists (shopping,
+    to-do, shared, changed this week), open and completed items.
+  - **Health:** whether Telegram answers, running since, the version deployed and when,
+    the bot's peak memory, the database's size, and the last 20 warnings and errors.
+  - Counts only: never a list's name, an item or a person's name.
+  - Only the admin: Telegram signs who opened it, checked on every request. Needs
+    `DASHBOARD_URL` and `DASHBOARD_PORT` on the server (`docs/DEPLOYMENT.md` §3).
+  - Coming: deal search runs and Gemini use per key, and deciding on suggested thank-you
+    phrases.
+
 ## 4. Use cases
 
 | ID    | Use case | Actor | Outline |
@@ -192,6 +208,7 @@ decorations are left out, even when they are in the same leaflet.
 | UC-11 | Manage members | Owner | **👥 Members**, then **❌ Remove** and confirm. The removed member is told. Editors see **🚪 Leave list** instead. **Implemented.** |
 | UC-12 | Find deals | Member | On a shopping list, **🏷 Find deals**, then ticks stores. Items on offer get a 🏷 with the price; **🏷 Deals** lists the offers. **Implemented.** |
 | UC-13 | Hear of new deals | Member | The day's new leaflets have offers for open items: at noon every member gets "🏷 New deals for 🛒 Groceries" and can tap **🏷 Show deals**, or **🔕 Mute items** to stop hearing about some of them. **Implemented.** |
+| UC-14 | See how the bot is doing | Admin | **📊 Dashboard** in `/settings` or the menu button opens the usage totals and the bot's health. **Implemented.** |
 
 ### Telegram constraint that shapes UC-7, UC-8 and UC-9
 
@@ -277,3 +294,6 @@ Candidates, not commitments:
 - *Muting deal messages* (2026-12-17): per item, one switch for the whole list that any
   member may flip, from the new-deals message and from the Deals screen. Muting only stops
   the messages: the item keeps its 🏷 price and its offers on the Deals screen.
+- *Admin dashboard* (2026-12-17): a Telegram Mini App, opened inside Telegram only (no
+  sign-in page for a plain browser), with counts only, never what people wrote. Served by
+  the bot itself on a free address, to stay free and light on a 1 GB VM.

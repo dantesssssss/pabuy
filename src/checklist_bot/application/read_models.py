@@ -150,6 +150,10 @@ class SettingsView:
     can_suggest: bool
     pending: int | None = None
 
+    @property
+    def for_admin(self) -> bool:
+        return self.pending is not None
+
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class Suggestion:
@@ -170,3 +174,20 @@ class PhraseDecision:
     phrase: ThankYouPhrase
     suggester: User
     pending: int
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class UsageTotals:
+    """How much the bot is used, for the admin's dashboard: counts only, never a name, a
+    title or anything else people wrote. "Recently" is a window the caller chooses."""
+
+    users: int
+    users_joined_this_week: int
+    users_active_today: int  # seen in the last 24 hours
+    users_active_this_week: int
+    lists: int
+    shopping_lists: int
+    shared_lists: int  # with more than one member
+    lists_changed_this_week: int
+    open_items: int
+    completed_items: int

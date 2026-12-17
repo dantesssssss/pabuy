@@ -9,7 +9,7 @@ Server always has, only reads GitHub's answers for deploys from GitHub.
 
 | What | Where | Owner |
 |------|-------|-------|
-| Code, a git checkout of the deployed version, and its `.venv` | `/opt/checklist-bot` | your admin user |
+| Code, a git checkout of the deployed version, its `.venv`, and `DEPLOYED` (the version, for the admin dashboard) | `/opt/checklist-bot` | your admin user |
 | Python 3.12, downloaded by uv | `/opt/checklist-bot-python` | your admin user |
 | Configuration, with the bot token | `/etc/checklist-bot/env` (mode `600`) | root |
 | The SQLite database | `/var/lib/checklist-bot/checklist_bot.db` | `checklist-bot` |
@@ -17,6 +17,7 @@ Server always has, only reads GitHub's answers for deploys from GitHub.
 | The service, the backup, deploy and deals jobs and their timers, the failure alert | `deploy/*.service`, `deploy/*.timer`, installed into `/etc/systemd/system` | root |
 | When the bot last crashed, and when that was reported | `/var/lib/checklist-bot-alert/` | `checklist-bot` |
 | The GitHub repository to deploy from (its ID), and the last deploy request handled | `/var/lib/checklist-bot-deploy/` | your admin user |
+| Caddy, the admin dashboard's HTTPS front (optional, §3 step 9) | `/etc/caddy/Caddyfile`, the `caddy` service | root |
 | Logs | the systemd journal: `journalctl -u checklist-bot` | |
 
 The bot runs as `checklist-bot`, a system user that cannot log in. systemd starts it at boot,
@@ -31,10 +32,12 @@ malformed setting and a token Telegram rejects at startup. Any other failure is 
 every 10 seconds, including a wrong `DATABASE_URL`, which makes the migration step fail
 (§9). Either way, the bot messages you on Telegram (§7).
 
-No port needs to be open: long polling only makes outgoing HTTPS requests to
+The bot needs no open port: long polling only makes outgoing HTTPS requests to
 `api.telegram.org` (and, with deal search on, `generativelanguage.googleapis.com`), and
 deploys are fetched from GitHub, never pushed to the server (§4). The bot's health page
 listens on `127.0.0.1:8080`, inside the VM only, for Azure's health check (§3, step 8).
+Only the optional admin dashboard (§3, step 9) needs ports 80 and 443, for Caddy, which
+passes its requests to the bot on `127.0.0.1:8081`.
 
 **Deal search.** Every day at about 09:30 and again at 12:00 Polish time
 `checklist-bot-deals.timer` runs `checklist-bot deals` once, as the bot's user and in the
@@ -176,6 +179,48 @@ Run these on the VM (`ssh azureuser@<vm-public-ip>`), as your admin user.
      --extension-instance-name HealthExtension \
      --settings '{"protocol": "http", "port": 8080, "requestPath": "/health", "intervalInSeconds": 5, "numberOfProbes": 1}'
    ```
+
+9. **The admin dashboard** (optional). A Telegram Mini App for the admin (`ALERT_CHAT_ID`)
+   with usage totals and the bot's health. The bot serves it on `127.0.0.1:8081`
+   (`DASHBOARD_PORT`, set by the unit); Telegram opens only https:// addresses, so Caddy
+   gives it one, with a free Let's Encrypt certificate it renews itself.
+
+   1. A free web address for the VM's static public IP, from your computer. Pick a label
+      that is not easy to guess; the address is not a secret, but nothing shows without
+      Telegram's sign-in either way:
+
+      ```bash
+      az network public-ip update -g <group> -n <public-ip> --dns-name <label>
+      # → <label>.<region>.cloudapp.azure.com
+      ```
+
+   2. Let ports 80 (certificate checks) and 443 in, in the VM's network security group,
+      and in `ufw` if it is on (`sudo ufw status`).
+   3. Install Caddy from its own package repository
+      ([caddyserver.com/docs/install](https://caddyserver.com/docs/install), "Debian, Ubuntu"),
+      then replace `/etc/caddy/Caddyfile` with your address and the bot's port, and reload:
+
+      ```text
+      <label>.<region>.cloudapp.azure.com {
+          reverse_proxy 127.0.0.1:8081
+      }
+      ```
+
+      ```bash
+      sudo systemctl reload caddy
+      journalctl -u caddy -n 20     # "certificate obtained successfully"
+      ```
+
+   4. Add the address to `/etc/checklist-bot/env` and restart the bot:
+
+      ```bash
+      echo 'DASHBOARD_URL=https://<label>.<region>.cloudapp.azure.com/' | sudo tee -a /etc/checklist-bot/env
+      sudo systemctl restart checklist-bot
+      journalctl -u checklist-bot -n 5   # "... dashboard on port 8081"
+      ```
+
+   The admin's `/settings` now has **📊 Dashboard**, and their menu button opens it. Without
+   Telegram's sign-in, `curl https://<address>/api/overview` answers 401.
 
 ## 4. Deploying a new version
 
@@ -380,8 +425,14 @@ journalctl -u 'checklist-bot-alert@*' -n 5     # what the alert did
   pages, public already, and the open item names of lists that watch stores, with no user
   names or IDs; the stores screen tells users so. On the free tier Google may use what it
   receives to improve its products.
+- The admin dashboard (§3 step 9) is the one part reachable from the internet, through
+  Caddy. Its page holds no data; its API answers only requests that carry init data
+  Telegram signed with the bot's token for `ALERT_CHAT_ID`, made in the last hour, checked
+  on every request. There are no cookies or passwords. It shows counts and log lines cut
+  short, never what people wrote, and the bot itself listens on 127.0.0.1 only. Its address
+  stays in `/etc/checklist-bot/env` and the Caddyfile, never in the repository.
 - The VM accepts SSH from your IP only, with the key Azure set up. The bot needs no
-  inbound ports.
+  inbound ports; the dashboard needs 80 and 443, for Caddy.
 - Ubuntu installs security updates automatically (`unattended-upgrades`). Reboot when
   `/var/run/reboot-required` exists; the bot starts again on its own.
 
@@ -403,6 +454,10 @@ journalctl -u 'checklist-bot-alert@*' -n 5     # what the alert did
 | The portal shows *Health state: Unhealthy* | `curl -s localhost:8080/health` on the VM. No answer: the bot is down (`systemctl status checklist-bot`), or its first log lines say "health page off" or "No health page on port …" (the port is taken, or below 1024). "no answer from Telegram": the bot runs but Telegram has not answered a poll for two minutes; its log says why (network, `TelegramUnauthorizedError`). "ok": the extension asks another port or path (§3, step 8). *Unknown* instead: the extension is version 2.0; set it up again with `--version 1.0`. |
 | A failure sent no alert | `journalctl -u 'checklist-bot-alert@*'` says why: `ALERT_CHAT_ID` not set, Telegram unreachable, or "chat not found" (that person never pressed Start in the bot). |
 | The bot does not answer and SSH times out ("Connection timed out during banner exchange") | Most likely out of memory. Check from your computer with the Azure CLI: `az vm get-instance-view -g <group> -n <vm>` shows the agent "Not Ready", and `az vm boot-diagnostics get-boot-log -g <group> -n <vm>` shows "Out of memory: Killed process" lines. A restart cannot finish on a frozen VM: stop it (deallocate) and start it again in the portal or with `az vm deallocate` and `az vm start`. A static public IP survives that. Then check `swapon --show` lists the swap file (§3, step 1). |
+| The admin has no **📊 Dashboard** button | The bot's first log lines say "dashboard off" (no `DASHBOARD_URL`, or no `ALERT_CHAT_ID`) or "No dashboard on port …" (the port is taken). A malformed `DASHBOARD_URL` (not the https:// address of a site's root) stops the bot with a configuration error naming it. The menu button is set at startup, so restart the bot after changing these. |
+| The dashboard says "Close the dashboard and open it again from the bot" | It was opened over an hour ago (Telegram's sign-in is good for an hour), or the server's clock is off (`timedatectl`). Opening it again from the bot signs in anew. |
+| The dashboard does not load, or Telegram shows an error page | `journalctl -u caddy -n 20`: no certificate (ports 80 and 443 not open, or the DNS name not set yet), or "dial tcp 127.0.0.1:8081: connection refused" (the bot is down or has no dashboard). |
+| The dashboard shows "Version: Unknown" | `/opt/checklist-bot/DEPLOYED` is missing: the version running was deployed before `update.sh` wrote it. The next deploy writes it. |
 
 ## 10. Why systemd and not Docker
 

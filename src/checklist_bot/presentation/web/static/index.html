@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="referrer" content="no-referrer">
+  <title>Dashboard</title>
+  <link rel="stylesheet" href="dashboard.css">
+  <!-- Telegram's Mini App script: it gives the page the signed init data. -->
+  <script src="https://telegram.org/js/telegram-web-app.js"></script>
+  <script src="dashboard.js" defer></script>
+</head>
+<body>
+  <header>
+    <h1>📊 Dashboard</h1>
+    <button id="refresh" type="button">Refresh</button>
+  </header>
+  <p id="status" role="status">Loading…</p>
+  <main id="cards" hidden>
+    <section class="card">
+      <h2>Usage</h2>
+      <div class="tiles" id="usage"></div>
+    </section>
+    <section class="card">
+      <h2>Health</h2>
+      <dl id="health"></dl>
+      <h3>Recent problems</h3>
+      <ol id="problems"></ol>
+    </section>
+  </main>
+  <footer id="updated"></footer>
+</body>
+</html>

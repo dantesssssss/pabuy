@@ -9,7 +9,7 @@ from datetime import date, datetime
 from typing import Protocol
 from uuid import UUID
 
-from checklist_bot.application.read_models import ChecklistSummary
+from checklist_bot.application.read_models import ChecklistSummary, UsageTotals
 from checklist_bot.domain.entities import (
     Checklist,
     Invitation,
@@ -238,4 +238,13 @@ class DealRepository(Protocol):
     async def save_search_words(self, words: Mapping[UUID, Sequence[str]]) -> None:
         """Save items' search words, replacing any they had. Items deleted meanwhile are
         skipped. They go when their item does."""
+        ...
+
+
+class DashboardRepository(Protocol):
+    """Totals across the whole bot, for the admin's dashboard. Counts only."""
+
+    async def usage_totals(self, *, day_ago: datetime, week_ago: datetime) -> UsageTotals:
+        """Users, lists and items. "Today" counts from ``day_ago``, "this week" from
+        ``week_ago``; users never seen since ``last_seen_at`` was added are not active."""
         ...

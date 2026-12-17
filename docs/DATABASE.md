@@ -2,7 +2,7 @@
 
 | Table | Status |
 |-------|--------|
-| `users` | **Implemented**: entity `domain/entities/user.py`, model `models/user.py`, migration `create users table` |
+| `users` | **Implemented**: entity `domain/entities/user.py`, model `models/user.py`, migration `create users table`; `last_seen_at`: migration `remember when users were last seen` |
 | `lists`, `list_members`, `list_items` | **Implemented**: entities `checklist.py`, `list_member.py`, `list_item.py`; models `models/checklist.py`; repositories `repositories/checklist_repository.py`; migration `create lists, members and items` |
 | `invitations` | **Implemented**: entity `invitation.py`, model `models/invitation.py`, repository `repositories/invitation_repository.py`, migration `create invitations` |
 | `leaflets`, `offers` | **Implemented**: entities `deals.py`, model `models/deals.py`, repository `repositories/deal_repository.py`, migration `create leaflets and offers` |
@@ -47,10 +47,12 @@ A Telegram account that has started the bot. **Implemented.**
 | `first_name` | VARCHAR(64) | NOT NULL. Always present in Telegram; used to name users who have no username. |
 | `username` | VARCHAR(32) | NULL. Telegram usernames are optional. Stored without `@`. |
 | `created_at` | DATETIME (UTC) | NOT NULL |
+| `last_seen_at` | DATETIME (UTC) | NULL until the user is first seen after the column was added. When they last used the bot, saved at most hourly (`User.seen`, `SEEN_EVERY`): the admin dashboard counts users active today and this week from it. |
 
 A user is registered on their first private-chat message or button tap, by `UserMiddleware` through
 `UserService.ensure_registered`. `first_name` and `username` are refreshed whenever Telegram
-reports different values; unchanged profiles cause no write.
+reports different values, and `last_seen_at` when it is over an hour old; otherwise a tap
+causes no write.
 
 ### List (`lists`, entity `Checklist`)
 

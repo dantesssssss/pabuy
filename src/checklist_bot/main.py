@@ -14,15 +14,19 @@ from collections.abc import Sequence
 from contextlib import AsyncExitStack
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from pathlib import Path
 
 import aiohttp
 from aiogram.exceptions import TelegramUnauthorizedError
 from pydantic import ValidationError
+from sqlalchemy.engine import make_url
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from checklist_bot.application.interfaces.deals import ItemMatcher
 from checklist_bot.application.services.deal_service import DealService
 from checklist_bot.application.services.leaflet_import_service import LeafletImportService
 from checklist_bot.config import Settings, get_settings
+from checklist_bot.config.settings import DashboardSettings
 from checklist_bot.domain.entities.deals import deal_notices_due
 from checklist_bot.domain.enums import Store
 from checklist_bot.infrastructure.deals.gazetkowo import GazetkowoSource
@@ -59,8 +63,18 @@ from checklist_bot.presentation.telegram.health import (
     PollingHealth,
     start_health_page,
 )
+from checklist_bot.presentation.web.dashboard import (
+    BotProcess,
+    create_dashboard_app,
+    read_deployed,
+    start_dashboard,
+)
+from checklist_bot.presentation.web.problems import RecentProblems
 
 logger = logging.getLogger(__name__)
+
+# What deploy/update.sh deployed, in the service's working directory; absent elsewhere.
+DEPLOYED_FILE = Path("DEPLOYED")
 
 # Exit status after a configuration error (EX_CONFIG in sysexits.h). The systemd unit does not
 # restart the bot after it (RestartPreventExitStatus): only fixing the configuration helps.
@@ -86,7 +100,9 @@ def configure_logging(level: str) -> None:
 
 async def run(settings: Settings) -> None:
     """Build the object graph and long-poll Telegram until interrupted (Ctrl+C / SIGTERM)."""
+    started_at = datetime.now(UTC)
     engine = create_database_engine(settings.database_url)
+    session_factory = create_session_factory(engine)
     bot = create_bot(settings.bot_token)
     async with AsyncExitStack() as resources:
         resources.push_async_callback(engine.dispose)
@@ -105,35 +121,86 @@ async def run(settings: Settings) -> None:
                     max_retry_delay=BOT_GEMINI_MAX_RETRY_DELAY,
                 )
             )
-        dispatcher = create_dispatcher(
-            session_factory=create_session_factory(engine),
-            item_matcher=matcher,
-            admin_telegram_id=settings.admin_telegram_id,
-        )
+        dashboard = settings.dashboard
+        polling = PollingHealth()
+        if settings.health_port is not None or dashboard is not None:
+            bot.session.middleware(HeardFromTelegram(polling))
         health_page = "off"
         if settings.health_port is not None:
-            health = PollingHealth()
-            bot.session.middleware(HeardFromTelegram(health))
             try:
-                runner = await start_health_page(health, settings.health_port)
+                runner = await start_health_page(polling, settings.health_port)
             except OSError as error:
                 # The bot matters more than its health page: it runs without one.
                 logger.warning("No health page on port %d: %s", settings.health_port, error)
             else:
                 resources.push_async_callback(runner.cleanup)
                 health_page = f"on port {settings.health_port}"
+        dashboard_url = None
+        if dashboard is not None:
+            problems = RecentProblems()
+            logging.getLogger().addHandler(problems)
+            resources.callback(logging.getLogger().removeHandler, problems)
+            process = BotProcess(
+                started_at=started_at,
+                polling=polling,
+                problems=problems,
+                deployed=await asyncio.to_thread(read_deployed, DEPLOYED_FILE),
+                database_file=sqlite_file(settings.database_url),
+            )
+            dashboard_url = await serve_dashboard(
+                resources, dashboard, settings, session_factory, process
+            )
+        dispatcher = create_dispatcher(
+            session_factory=session_factory,
+            item_matcher=matcher,
+            admin_telegram_id=settings.admin_telegram_id,
+            dashboard_url=dashboard_url,
+        )
         logger.info(
             "Starting long polling (environment=%s, deal search %s, phrase suggestions %s, "
-            "health page %s)",
+            "health page %s, dashboard %s)",
             settings.environment,
             "on" if matcher else "off",
             "on" if settings.admin_telegram_id else "off",
             health_page,
+            "off" if dashboard is None or dashboard_url is None else f"on port {dashboard.port}",
         )
         # When polling stops, aiogram waits for updates still being handled (they may report
         # changes), runs the shutdown hooks (they deliver pending digests), then closes the
         # bot's HTTP session.
         await dispatcher.start_polling(bot, tasks_shutdown_timeout=SHUTDOWN_GRACE_SECONDS)
+
+
+async def serve_dashboard(
+    resources: AsyncExitStack,
+    dashboard: DashboardSettings,
+    settings: Settings,
+    session_factory: async_sessionmaker[AsyncSession],
+    process: BotProcess,
+) -> str | None:
+    """Start the admin dashboard; its URL, or None if its port cannot be used. The bot
+    matters more than its dashboard: it runs without one."""
+    app = create_dashboard_app(
+        session_factory=session_factory,
+        bot_token=settings.bot_token.get_secret_value(),
+        admin_telegram_id=dashboard.admin_telegram_id,
+        process=process,
+    )
+    try:
+        runner = await start_dashboard(app, dashboard.port)
+    except OSError as error:
+        logger.warning("No dashboard on port %d: %s", dashboard.port, error)
+        return None
+    resources.push_async_callback(runner.cleanup)
+    return dashboard.url
+
+
+def sqlite_file(database_url: str) -> Path | None:
+    """The SQLite database's file, for the dashboard's size; None for other databases."""
+    url = make_url(database_url)
+    if url.get_backend_name() != "sqlite" or url.database in (None, "", ":memory:"):
+        return None
+    return Path(url.database)
 
 
 def gemini_client(

@@ -18,7 +18,8 @@ class UserService:
         """Return the user for a Telegram account, registering it on first contact.
 
         Safe to call on every update: an existing user is only written (and committed) when
-        Telegram reports a different first name or username than the one stored.
+        Telegram reports a different first name or username than the one stored, or to note
+        that they were seen, at most hourly (``User.seen``).
         """
         user = await self._users.get_by_telegram_id(telegram_id)
         if user is None:
@@ -30,7 +31,9 @@ class UserService:
             )
             await self._users.add(user)
             await self._uow.commit()
-        elif user.update_profile(first_name=first_name, username=username):
-            await self._users.update(user)
-            await self._uow.commit()
+        else:
+            changed = user.update_profile(first_name=first_name, username=username)
+            if user.seen(self._clock()) or changed:
+                await self._users.update(user)
+                await self._uow.commit()
         return user

@@ -233,3 +233,6 @@ __marimo__/
 *.db-shm
 *.sqlite
 *.sqlite3
+
+# Written by deploy/update.sh on the server: the version running.
+DEPLOYED
