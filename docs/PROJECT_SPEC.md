@@ -133,7 +133,8 @@ decorations are left out, even when they are in the same leaflet.
   found before. Each user may have lists matched from the bot 20 times a day, to spare the
   server's free Gemini quota; the morning run is not limited.
 - **FR-23** When new leaflets bring offers for a list's open items, its members get one
-  message about them. **Implemented**: the morning job, after matching, sends each member
+  message about them, from noon Polish time. **Implemented**: the daily job's noon run,
+  after matching, sends each member
   one message per list naming each item's cheapest new offer, with a **🏷 Show deals**
   button. Only offers saved since the members were last told count, so nothing is
   announced twice, and offers already there when a store was chosen are not announced.
@@ -183,7 +184,7 @@ decorations are left out, even when they are in the same leaflet.
 | UC-10 | Delete a list | Owner | **✏️ Edit** → **🗑 Delete list**, then confirms. The bot deletes the list for everyone. **Implemented.** |
 | UC-11 | Manage members | Owner | **👥 Members**, then **❌ Remove** and confirm. The removed member is told. Editors see **🚪 Leave list** instead. **Implemented.** |
 | UC-12 | Find deals | Member | On a shopping list, **🏷 Find deals**, then ticks stores. Items on offer get a 🏷 with the price; **🏷 Deals** lists the offers. **Implemented.** |
-| UC-13 | Hear of new deals | Member | A morning's new leaflets have offers for open items: every member gets "🏷 New deals for 🛒 Groceries" and can tap **🏷 Show deals**. **Implemented.** |
+| UC-13 | Hear of new deals | Member | The day's new leaflets have offers for open items: at noon every member gets "🏷 New deals for 🛒 Groceries" and can tap **🏷 Show deals**. **Implemented.** |
 
 ### Telegram constraint that shapes UC-7, UC-8 and UC-9
 
@@ -263,3 +264,6 @@ Candidates, not commitments:
   made. Ticking an item and unticking it again within them (or the reverse) tells no one.
   (2026-12-17) Unticking it later takes the tick out of the message again, rather than
   adding "unticked": the user found both lines confusing. A message left empty is deleted.
+- *When members hear of new deals* (2026-12-17): from 12:00 Polish time, not straight after
+  the morning import (about 09:40). The import stays at 09:30, when Gemini's daily quota
+  starts again; the job runs again at noon to send the messages.

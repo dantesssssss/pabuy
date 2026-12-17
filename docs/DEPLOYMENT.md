@@ -35,22 +35,26 @@ No port needs to be open: long polling only makes outgoing HTTPS requests to
 `api.telegram.org` (and, with deal search on, `generativelanguage.googleapis.com`), and
 deploys are fetched from GitHub, never pushed to the server (§4).
 
-**Deal search.** Every morning at about 09:30 Polish time `checklist-bot-deals.timer` runs
-`checklist-bot deals` once, as the bot's user and in the same sandbox. It reads the new
-leaflets of Lidl, Biedronka, Auchan, Rossmann and Hebe from `www.gazetkowo.pl` (page images
-from `cdn1.promotons.com`), has Gemini read their grocery offers
-(`generativelanguage.googleapis.com`), stores them in the same database, matches the
+**Deal search.** Every day at about 09:30 and again at 12:00 Polish time
+`checklist-bot-deals.timer` runs `checklist-bot deals` once, as the bot's user and in the
+same sandbox. It reads the new leaflets of Lidl, Biedronka, Auchan, Rossmann and Hebe from
+`www.gazetkowo.pl` (page images from `cdn1.promotons.com`), has Gemini read their grocery
+offers (`generativelanguage.googleapis.com`), stores them in the same database, matches the
 shopping lists that changed with them, messages their members about new deals through the
-bot's token (`api.telegram.org`), and exits. It needs `GEMINI_API_KEY`; without one
-it logs "Deal search is off" and does nothing. A missed run (the VM was off) runs at the
-next boot. If a store, a leaflet or a list cannot be done, the job still does the rest,
-then fails, which sends an alert (§7). Two Gemini troubles are not failures, as they pass on
-their own: running out of the free tier's daily quota (on every key, when `GEMINI_API_KEY`
-lists several: the next is used when one runs out), and Gemini answering that it is
-overloaded ("high demand") through every retry. What they leave undone waits for the next
-morning, and the log says so. The time follows the quota: Google starts each day's quota at
-midnight Pacific time, 09:00 in Poland, so a run at 09:30 has a whole day's. The bot uses the same key to match a
-list when someone opens its Deals screen, and logs "deal search on" when it starts.
+bot's token (`api.telegram.org`), and exits. Members hear of new deals from noon: the
+morning run logs "New-deal messages wait for the run at noon" and leaves them to the noon
+run, which also goes on with whatever Gemini was too busy for in the morning. A morning run
+still going at noon (a long first import) takes the noon run's place and sends them itself.
+It needs `GEMINI_API_KEY`; without one it logs "Deal search is off" and does nothing. A
+missed run (the VM was off) runs at the next boot. If a store, a leaflet or a list cannot be
+done, the job still does the rest, then fails, which sends an alert (§7). Two Gemini
+troubles are not failures, as they pass on their own: running out of the free tier's daily
+quota (on every key, when `GEMINI_API_KEY` lists several: the next is used when one runs
+out), and Gemini answering that it is overloaded ("high demand") through every retry. What
+they leave undone waits for the next run, and the log says so. The time follows the quota:
+Google starts each day's quota at midnight Pacific time, 09:00 in Poland, so a run at 09:30
+has a whole day's. The bot uses the same key to match a list when someone opens its Deals
+screen, and logs "deal search on" when it starts.
 
 ## 2. Before you start
 
@@ -375,9 +379,9 @@ journalctl -u 'checklist-bot-alert@*' -n 5     # what the alert did
 | You ran Deploy, but no "✅ Deployed" arrived | The Actions run shows whether the checks failed; then nothing was asked for. Otherwise `journalctl -u checklist-bot-deploy` on the server says why: GitHub out of reach (asked again at every check), or "Running as root" when `update.sh` has not set the deploy job's user yet (run `update.sh HEAD`). A failed deploy sends an alert instead. |
 | `update.sh` says `uv: not found` | Open a new SSH session after installing uv, or run `source "$HOME/.local/bin/env"`. |
 | `update.sh` says to run it as the admin user | Run it without `sudo`; it calls `sudo` itself where needed. |
-| The leaflet import failed, or imported nothing | `journalctl -u checklist-bot-deals --since today` says why, one line per store or leaflet: gazetkowo.pl unreachable or changed ("no leaflet list", "no page list": the site's layout changed and `infrastructure/deals/gazetkowo.py` needs updating), or Gemini refusing ("HTTP 400 … API key not valid": check `GEMINI_API_KEY`). "Gemini is too busy for …; it waits for the next run" (HTTP 503, "high demand"): the free tier was overloaded for minutes on end, nothing to fix and no alert; what was read is kept and the next morning reads on. "Deal search is off": no key is set. "stopped at Gemini's daily quota" is expected while the first import catches up. No `checklist-bot-deals.timer` in `systemctl list-timers`: run `update.sh HEAD` once (§4). |
+| The leaflet import failed, or imported nothing | `journalctl -u checklist-bot-deals --since today` says why, one line per store or leaflet: gazetkowo.pl unreachable or changed ("no leaflet list", "no page list": the site's layout changed and `infrastructure/deals/gazetkowo.py` needs updating), or Gemini refusing ("HTTP 400 … API key not valid": check `GEMINI_API_KEY`). "Gemini is too busy for …; it waits for the next run" (HTTP 503, "high demand"): the free tier was overloaded for minutes on end, nothing to fix and no alert; what was read is kept and the next run (at noon, or the next morning) reads on. "Deal search is off": no key is set. "stopped at Gemini's daily quota" is expected while the first import catches up. No `checklist-bot-deals.timer` in `systemctl list-timers`: run `update.sh HEAD` once (§4). |
 | A list says "Couldn't look for new deals just now" | Gemini did not answer the bot within two tries. `journalctl -u checklist-bot --since today` shows "Could not match list … with offers" and Google's reason. Usually a busy free tier ("HTTP 503") or its daily quota ("HTTP 429"), which pass; "Matching failed" lines from the morning job mean the same. No 🏷 buttons at all: the bot started without `GEMINI_API_KEY` ("deal search off" in its first log lines). |
-| No message about new deals | Expected unless that morning's leaflets brought offers for open items of a list that watches stores; offers already there when a store was chosen are never announced. `journalctl -u checklist-bot-deals --since today` ends with "Told members of N lists about new deals". A list matched with errors ("Matching failed") is told on a later run. A member who blocked the bot is skipped ("Could not notify user"). |
+| No message about new deals | Messages go out from noon: before then, the morning run's log says "New-deal messages wait for the run at noon". After that, expected unless the day's leaflets brought offers for open items of a list that watches stores; offers already there when a store was chosen are never announced. `journalctl -u checklist-bot-deals --since today` shows "Told members of N lists about new deals" after the noon run. A list matched with errors ("Matching failed") is told on a later run. A member who blocked the bot is skipped ("Could not notify user"). |
 | A failure sent no alert | `journalctl -u 'checklist-bot-alert@*'` says why: `ALERT_CHAT_ID` not set, Telegram unreachable, or "chat not found" (that person never pressed Start in the bot). |
 | The bot does not answer and SSH times out ("Connection timed out during banner exchange") | Most likely out of memory. Check from your computer with the Azure CLI: `az vm get-instance-view -g <group> -n <vm>` shows the agent "Not Ready", and `az vm boot-diagnostics get-boot-log -g <group> -n <vm>` shows "Out of memory: Killed process" lines. A restart cannot finish on a frozen VM: stop it (deallocate) and start it again in the portal or with `az vm deallocate` and `az vm start`. A static public IP survives that. Then check `swapon --show` lists the swap file (§3, step 1). |
 

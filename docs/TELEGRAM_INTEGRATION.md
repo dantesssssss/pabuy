@@ -443,7 +443,8 @@ Each member has their own copy of the list message in their own chat. When Anna 
 
 ### New-deal messages
 
-Not from the bot process: the morning job (`checklist-bot deals`) sends them with a `Bot`
+Not from the bot process: the daily job (`checklist-bot deals`) sends them, from its run at
+noon (`DEAL_NOTICES_FROM`; a run before noon sends none), with a `Bot`
 of its own on the same token, after it has closed the database, through
 `messaging.notify` (best effort, as above). One message per member and list:
 

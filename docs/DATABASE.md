@@ -224,7 +224,7 @@ stores dropped and adds those of stores chosen, so a kept store keeps its `notif
 |--------|------|-------------|
 | `list_id` | UUID | FK → `lists.id` ON DELETE CASCADE |
 | `store` | VARCHAR(16) | CHECK as above (`ck_list_deal_stores_store`) |
-| `notified_at` | DATETIME (UTC) | NULL. The list's members were told about deals in this store's offers saved up to then: set when the store is chosen and by every morning's messages. |
+| `notified_at` | DATETIME (UTC) | NULL. The list's members were told about deals in this store's offers saved up to then: set when the store is chosen and by every day's messages. |
 
 Primary key (`list_id`, `store`) (`pk_list_deal_stores`).
 
@@ -248,10 +248,10 @@ the commit time. Every item change takes the same lock before taking its timesta
 change the read missed is stamped later and matched next time. Leaflets are not saved
 under list locks: offers saved in the very milliseconds of a read can be missed until the
 import's next batch (it saves every four pages) or the list's next change. Accepted, as the
-import runs once a morning and a miss only delays a deal.
+import runs twice a day and a miss only delays a deal.
 
 **New deals** (`DealRepository.new_deals`): the list's matches with offers that have not
-ended and were saved after their store's `notified_at` for the list. The morning job tells
+ended and were saved after their store's `notified_at` for the list. The daily job, from noon, tells
 the members of every list that watches stores and is matched (not due, as above), then
 sets `notified_at` of all its stores to the time it started telling, deals or not. A list
 still due, because Gemini failed or its quota ran out, keeps its times and is told on a

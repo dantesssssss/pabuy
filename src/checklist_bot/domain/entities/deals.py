@@ -9,7 +9,7 @@ column sizes, and dates that make no sense fall back to the leaflet's own.
 import unicodedata
 from collections.abc import Iterable
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, time, timedelta
 from typing import Self
 from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo
@@ -30,11 +30,19 @@ MAX_PRICE_GROSZE = 10_000_000
 # An offer may run a little past its leaflet (a week's milk price in a three-day leaflet).
 # Dates further off are misread, usually the year, and the leaflet's dates replace them.
 MAX_OFFER_DATE_DRIFT = timedelta(days=31)
+# Members hear of new deals from noon in Poland, not first thing in the morning: the daily
+# job's morning run leaves its news to the one at noon.
+DEAL_NOTICES_FROM = time(12)
 
 
 def store_date(now: datetime) -> date:
     """Today's date in Poland at ``now``, for comparing with leaflet dates."""
     return now.astimezone(STORE_TIMEZONE).date()
+
+
+def deal_notices_due(now: datetime) -> bool:
+    """Whether members may be told about new deals at ``now``: from noon in Poland."""
+    return now.astimezone(STORE_TIMEZONE).time() >= DEAL_NOTICES_FROM
 
 
 @dataclass(slots=True, kw_only=True)
