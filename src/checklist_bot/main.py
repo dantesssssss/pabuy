@@ -13,6 +13,7 @@ import sys
 from collections.abc import Sequence
 from contextlib import AsyncExitStack
 from dataclasses import dataclass
+from datetime import UTC, datetime
 
 import aiohttp
 from aiogram.exceptions import TelegramUnauthorizedError
@@ -22,6 +23,7 @@ from checklist_bot.application.interfaces.deals import ItemMatcher
 from checklist_bot.application.services.deal_service import DealService
 from checklist_bot.application.services.leaflet_import_service import LeafletImportService
 from checklist_bot.config import Settings, get_settings
+from checklist_bot.domain.entities.deals import deal_notices_due
 from checklist_bot.domain.enums import Store
 from checklist_bot.infrastructure.deals.gazetkowo import GazetkowoSource
 from checklist_bot.infrastructure.deals.gemini import (
@@ -133,8 +135,8 @@ def gemini_client(
 
 
 async def run_deals(settings: Settings, stores: Sequence[Store] = tuple(Store)) -> int:
-    """Import new store leaflets once, match the lists that are due with offers, and tell
-    their members about new deals.
+    """Import new store leaflets once, match the lists that are due with offers, and, from
+    noon, tell their members about new deals.
 
     Returns the exit status: 1 if the import or matching failed, which alerts the admin.
     Gemini's used-up daily quota or its being too busy is no failure: the rest waits for the
@@ -171,18 +173,28 @@ async def run_deals(settings: Settings, stores: Sequence[Store] = tuple(Store)) 
                 matching = None
                 if not report.quota_exhausted:
                     matching = await deal_service.match_lists()
-                # Lists left unmatched (quota, failure) are told on a later run.
-                notices = await deal_service.new_deal_notices()
+                # Lists left unmatched (quota, failure) are told on a later run, and a run
+                # before noon tells no one: its news waits, untold, for the one at noon.
+                notices = (
+                    await deal_service.new_deal_notices()
+                    if deal_notices_due(datetime.now(UTC))
+                    else None
+                )
     finally:
         await engine.dispose()
 
-    # After the database is closed: Telegram is never called inside a transaction.
-    bot = create_bot(settings.bot_token)
-    try:
-        messages = await send_deal_notices(bot, notices)
-    finally:
-        await bot.session.close()
-    logger.info("Told members of %d lists about new deals (%d messages)", len(notices), messages)
+    if notices is None:
+        logger.info("New-deal messages wait for the run at noon")
+    else:
+        # After the database is closed: Telegram is never called inside a transaction.
+        bot = create_bot(settings.bot_token)
+        try:
+            messages = await send_deal_notices(bot, notices)
+        finally:
+            await bot.session.close()
+        logger.info(
+            "Told members of %d lists about new deals (%d messages)", len(notices), messages
+        )
 
     for failure in report.failures:
         logger.error("Leaflet import failed: %s", failure)

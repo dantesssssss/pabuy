@@ -78,12 +78,13 @@ uv run checklist-bot deals --store hebe   # only one store's (repeat --store for
 pages, and stores them; leaflets already read are skipped. Then it matches the items of
 shopping lists that changed with the offers of the stores they watch, and messages the
 members of lists with new deals, through the bot (it needs `BOT_TOKEN` too). On a server a
-timer runs it every morning. The first run reads every current leaflet, a few hundred Gemini
+timer runs it every day at 09:30, and at 12:00, when members hear of the new deals (a run
+before noon leaves its messages to the noon run). The first run reads every current leaflet, a few hundred Gemini
 requests; if the free tier's daily quota runs out, the next run continues.
 
 In the bot, open a shopping list and tap **🏷 Find deals** to pick stores. The open items'
-names are then matched with the offers, when someone opens **🏷 Deals** or in the morning
-run: Gemini names search words for each new item once, the bot finds the offers with
+names are then matched with the offers, when someone opens **🏷 Deals** or in the daily
+runs: Gemini names search words for each new item once, the bot finds the offers with
 those words, and Gemini picks the right ones among them. Without `GEMINI_API_KEY` the bot shows nothing about deal search.
 
 The bot does not migrate the database itself. Without `alembic upgrade head`, every update
@@ -174,7 +175,7 @@ uv run alembic upgrade head      # apply migrations
 | Deploy from GitHub with a button or a `v` tag, after CI passes | Done |
 | Deal search: daily import of store leaflets (gazetkowo.pl), grocery offers read by Gemini | Done |
 | Deal search: shopping lists watch stores; deals shown on items and a Deals screen | Done |
-| Deal search: a message to members when new leaflets bring deals for their items | Done |
+| Deal search: a message to members, at noon, when new leaflets bring deals for their items | Done |
 
 ## Documentation
 

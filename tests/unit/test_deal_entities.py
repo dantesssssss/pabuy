@@ -9,6 +9,7 @@ from checklist_bot.domain.entities.deals import (
     MAX_PRODUCT_LENGTH,
     OfferSearch,
     cheapest_first,
+    deal_notices_due,
     fold,
     store_date,
 )
@@ -50,6 +51,21 @@ def test_store_dates_are_polish_calendar_dates() -> None:
     """23:30 UTC on the 14th is already the 15th in Warsaw, where the leaflets' days are."""
     assert store_date(datetime(2026, 12, 14, 23, 30, tzinfo=UTC)) == date(2026, 12, 15)
     assert store_date(datetime(2026, 7, 14, 21, 59, tzinfo=UTC)) == date(2026, 7, 14)
+
+
+@pytest.mark.parametrize(
+    ("now", "due"),
+    [
+        (datetime(2026, 12, 15, 10, 59, 59, tzinfo=UTC), False),  # 11:59:59 in Warsaw
+        (datetime(2026, 12, 15, 11, 0, tzinfo=UTC), True),  # noon
+        (datetime(2026, 12, 15, 22, 59, tzinfo=UTC), True),  # 23:59
+        (datetime(2026, 12, 15, 23, 0, tzinfo=UTC), False),  # midnight, the next day
+        (datetime(2026, 7, 14, 9, 59, tzinfo=UTC), False),  # 11:59 in summer time
+        (datetime(2026, 7, 14, 10, 0, tzinfo=UTC), True),
+    ],
+)
+def test_members_hear_of_new_deals_from_noon_in_poland(now: datetime, due: bool) -> None:
+    assert deal_notices_due(now) is due
 
 
 def test_a_leaflet_that_ends_before_it_starts_is_refused() -> None:
