@@ -20,11 +20,12 @@ from sqlalchemy import (
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from checklist_bot.domain.entities import Leaflet, Offer
+from checklist_bot.domain.entities import DealRun, Leaflet, Offer
 from checklist_bot.domain.entities.deals import cheapest_first
 from checklist_bot.domain.enums import Store
 from checklist_bot.infrastructure.persistence.models import (
     ChecklistModel,
+    DealRunModel,
     ItemDealModel,
     ItemSearchWordsModel,
     LeafletModel,
@@ -48,6 +49,32 @@ class SqlAlchemyDealRepository:
             select(OfferModel).where(OfferModel.leaflet_id == leaflet_id).order_by(OfferModel.page)
         )
         return [_offer(row) for row in rows]
+
+    async def add_run(self, run: DealRun) -> None:
+        self._session.add(
+            DealRunModel(
+                id=run.id,
+                started_at=run.started_at,
+                finished_at=run.finished_at,
+                leaflets_imported=run.leaflets_imported,
+                offers_imported=run.offers_imported,
+                leaflets_deleted=run.leaflets_deleted,
+                leaflets_postponed=run.leaflets_postponed,
+                lists_matched=run.lists_matched,
+                lists_postponed=run.lists_postponed,
+                lists_told=run.lists_told,
+                quota_exhausted=run.quota_exhausted,
+                failure_count=run.failure_count,
+                failures=list(run.failures),
+                quota_day=run.quota_day,
+                model_requests={str(key): count for key, count in run.model_requests.items()},
+                keys_used_up={str(key): at.isoformat() for key, at in run.keys_used_up.items()},
+            )
+        )
+        await self._session.flush()
+
+    async def delete_runs_before(self, at: datetime) -> None:
+        await self._session.execute(delete(DealRunModel).where(DealRunModel.started_at < at))
 
     async def save_leaflet(self, leaflet: Leaflet, offers: Sequence[Offer]) -> None:
         model = await self._session.get(LeafletModel, leaflet.id)

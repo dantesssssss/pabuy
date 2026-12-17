@@ -11,6 +11,7 @@ from checklist_bot.infrastructure.persistence.models.checklist import (
     ListMemberModel,
 )
 from checklist_bot.infrastructure.persistence.models.deals import (
+    DealRunModel,
     ItemDealModel,
     ItemSearchWordsModel,
     LeafletModel,
@@ -25,6 +26,7 @@ from checklist_bot.infrastructure.persistence.models.user import UserModel
 __all__ = [
     "Base",
     "ChecklistModel",
+    "DealRunModel",
     "InvitationModel",
     "ItemDealModel",
     "ItemSearchWordsModel",

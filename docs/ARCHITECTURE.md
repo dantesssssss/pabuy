@@ -63,11 +63,13 @@ src/checklist_bot/
 │       ├── leaflet_import_service.py  LeafletImportService: the daily leaflet import
 │       ├── deal_service.py        DealService: a list's stores, matching items with
 │       │                          offers, new-deal messages
-│       ├── dashboard_service.py   DashboardService: totals for the admin's dashboard
+│       ├── dashboard_service.py   DashboardService: totals, deal search and Gemini use
+│       │                          for the admin's dashboard
 │       └── access.py              membership checks and the list cap, shared by services
 ├── domain/              business concepts and rules, framework-free
 │   ├── entities/            User, Checklist, ListMember, ListItem, Invitation, Leaflet, Offer,
-│   │                        ThankYouPhrase; thanks.py: what a message of one's own may be
+│   │                        DealRun, ThankYouPhrase; thanks.py: what a message of one's own
+│   │                        may be
 │   ├── enums/               ListType, MemberRole, Store, PhraseStatus
 │   ├── exceptions/          DomainError hierarchy
 │   └── thank_you_phrases.py the thank-yous, one per language, picked at random
@@ -75,7 +77,7 @@ src/checklist_bot/
     ├── deals/
     │   ├── gazetkowo.py     GazetkowoSource: leaflets and their page images from gazetkowo.pl
     │   └── gemini.py        GeminiClient (REST, paced, retried), GeminiOfferExtractor,
-    │                        GeminiItemMatcher
+    │                        GeminiItemMatcher, GeminiUsage (requests per key number)
     └── persistence/
         ├── database.py      async engine and session factory
         ├── unit_of_work.py  SqlAlchemyUnitOfWork
@@ -287,6 +289,7 @@ there is no need for a container. A service that no update uses, such as
 | The admin dashboard is a Telegram Mini App, signed in with the init data Telegram signs with the bot's token (`Authorization: tma …` on every request, at most an hour old), for `ALERT_CHAT_ID` only. No cookies, sessions or passwords; opening it in a plain browser is not supported. | It opens on the phone and on a laptop (Telegram Desktop, web.telegram.org) from a button in the bot. Telegram already knows who the admin is, so there is no login to build, leak or brute-force, and no ambient credential another site could make a browser send. The hour limits what a copied header is worth. |
 | The bot process serves the dashboard on 127.0.0.1 (`DASHBOARD_PORT`) with aiohttp, already a dependency; Caddy on the VM gives it an https:// address with a free certificate, on a free Azure DNS name. The page is static; `/api/overview` returns JSON. | Telegram opens Mini Apps over HTTPS only. A separate app would need its own memory on a 1 GB VM that has run out of it before; the bot already has the database, the polling health and its own logs. The address is the server's, so it lives in the server's env file, never in the repository. |
 | The dashboard shows counts only: no list names, item titles or people's names, and log lines cut short. "Active" users come from `users.last_seen_at`, saved at most hourly per user. | Lists are other people's; the admin needs to know how the bot is used, not what is on it. Saving "last seen" on every tap would cost a write per update; an hour is precise enough for "today" and "this week". |
+| The deals job saves what each run did in `deal_runs` (kept 30 days), with Gemini's answered requests per API key number; the bot counts its own in memory (`GeminiUsage`). The dashboard adds them up for Google's quota day (midnight Pacific time). | The job is a separate process, and the dashboard is served by the bot: a table is how the job tells it. An API key alone cannot read how much of its quota is used, so the bot counts its own requests. Keys are shown by their place in `GEMINI_API_KEY`, never the key or part of it. The bot's count starts again when it restarts, which the dashboard says. |
 
 ## 7. Deviations from the originally proposed structure
 

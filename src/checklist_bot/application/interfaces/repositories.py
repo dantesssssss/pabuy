@@ -9,9 +9,10 @@ from datetime import date, datetime
 from typing import Protocol
 from uuid import UUID
 
-from checklist_bot.application.read_models import ChecklistSummary, UsageTotals
+from checklist_bot.application.read_models import ChecklistSummary, StoreDeals, UsageTotals
 from checklist_bot.domain.entities import (
     Checklist,
+    DealRun,
     Invitation,
     Leaflet,
     ListItem,
@@ -156,6 +157,14 @@ class DealRepository(Protocol):
 
     async def offers_of(self, leaflet_id: UUID) -> list[Offer]: ...
 
+    async def add_run(self, run: DealRun) -> None:
+        """Save what a run of the deals job did, for the admin's dashboard."""
+        ...
+
+    async def delete_runs_before(self, at: datetime) -> None:
+        """Forget runs that started before ``at``."""
+        ...
+
     async def save_leaflet(self, leaflet: Leaflet, offers: Sequence[Offer]) -> None:
         """Add the leaflet, or save how far it has been read, together with new offers.
 
@@ -247,4 +256,21 @@ class DashboardRepository(Protocol):
     async def usage_totals(self, *, day_ago: datetime, week_ago: datetime) -> UsageTotals:
         """Users, lists and items. "Today" counts from ``day_ago``, "this week" from
         ``week_ago``; users never seen since ``last_seen_at`` was added are not active."""
+        ...
+
+    async def recent_runs(self, limit: int) -> list[DealRun]:
+        """The deals job's latest runs, newest first."""
+        ...
+
+    async def runs_on_quota_day(self, day: date) -> list[DealRun]:
+        """The runs whose model requests count in quota day ``day``."""
+        ...
+
+    async def store_deals(self, today: date) -> list[StoreDeals]:
+        """Every store, in ``Store`` order: its leaflets and offers not ended by ``today``,
+        and the lists that watch it."""
+        ...
+
+    async def muted_item_count(self) -> int:
+        """Items whose new-deal messages members turned off."""
         ...

@@ -26,6 +26,7 @@ from checklist_bot.application.interfaces.deals import (
     PageImage,
     QuotaExhaustedError,
 )
+from checklist_bot.application.read_models import ModelUsage
 from checklist_bot.domain.entities import Leaflet, ListItem, Offer
 from checklist_bot.domain.enums import Store
 from checklist_bot.infrastructure.deals import gemini
@@ -35,6 +36,7 @@ from checklist_bot.infrastructure.deals.gemini import (
     GeminiClient,
     GeminiItemMatcher,
     GeminiOfferExtractor,
+    GeminiUsage,
     describe_error,
     item_matches,
     offer_drafts,
@@ -201,6 +203,29 @@ async def two_keys(api: FakeApi, clock: Clock) -> AsyncIterator[GeminiClient]:
             api_root=str(server.make_url("/models")),
             sleep=api.sleep,
             now=clock,
+        )
+
+
+@pytest.fixture
+def usage() -> GeminiUsage:
+    return GeminiUsage()
+
+
+@pytest.fixture
+async def counted(api: FakeApi, clock: Clock, usage: GeminiUsage) -> AsyncIterator[GeminiClient]:
+    app = web.Application()
+    app.router.add_post("/{tail:.*}", api.handle)
+    async with TestServer(app) as server, aiohttp.ClientSession() as session:
+        yield GeminiClient(
+            session,
+            api_keys=[API_KEY, SECOND_KEY],
+            model="m",
+            min_interval=0,
+            max_attempts=2,
+            api_root=str(server.make_url("/models")),
+            sleep=api.sleep,
+            now=clock,
+            usage=usage,
         )
 
 
@@ -711,3 +736,28 @@ def test_numbers_not_given_under_that_item_are_dropped() -> None:
 def test_an_answer_without_a_matches_list_is_an_error() -> None:
     with pytest.raises(ExtractionError):
         item_matches({"offers": []}, [(list_items("Mleko")[0], offers("Mleko"))])
+
+
+async def test_usage_counts_answered_requests_and_used_up_keys_by_number(
+    counted: GeminiClient, api: FakeApi, clock: Clock, usage: GeminiUsage
+) -> None:
+    assert usage.counted() is None
+    api.replies = [(429, DAILY_QUOTA), (200, NO_OFFERS), (503, HIGH_DEMAND), (200, NO_OFFERS)]
+
+    await counted.generate([{"text": "hi"}], OFFERS_SCHEMA)
+    await counted.generate([{"text": "hi"}], OFFERS_SCHEMA)
+
+    # 15:00 UTC is 07:00 in California: still 16 December there.
+    assert usage.counted() == ModelUsage(
+        day=date(2026, 12, 16), requests={1: 1, 2: 3}, used_up={1: clock.now}
+    )
+
+
+def test_usage_starts_again_each_quota_day() -> None:
+    usage = GeminiUsage()
+    usage.request(1, datetime(2026, 12, 17, 7, 59, tzinfo=UTC))  # 16 December in California
+    usage.used_up(1, datetime(2026, 12, 17, 7, 59, tzinfo=UTC))
+
+    usage.request(2, datetime(2026, 12, 17, 8, 0, tzinfo=UTC))
+
+    assert usage.counted() == ModelUsage(day=date(2026, 12, 17), requests={2: 1}, used_up={})

@@ -31,7 +31,9 @@ from checklist_bot.application.interfaces.deals import (
     PageImage,
     QuotaExhaustedError,
 )
+from checklist_bot.application.read_models import ModelUsage
 from checklist_bot.domain.entities import ListItem, Offer
+from checklist_bot.domain.entities.deal_run import model_quota_day
 from checklist_bot.domain.entities.deals import fold
 
 logger = logging.getLogger(__name__)
@@ -186,6 +188,38 @@ MATCH_SCHEMA = {
 }
 
 
+class GeminiUsage:
+    """Requests that Gemini answered in the current quota day, by key number (from 1, in
+    ``GEMINI_API_KEY`` order), and when keys ran out of daily quota that day. Numbers only:
+    the admin's dashboard shows them, never a key."""
+
+    def __init__(self) -> None:
+        self._day: date | None = None
+        self._requests: dict[int, int] = {}
+        self._used_up: dict[int, datetime] = {}
+
+    def request(self, number: int, at: datetime) -> None:
+        self._roll_over(at)
+        self._requests[number] = self._requests.get(number, 0) + 1
+
+    def used_up(self, number: int, at: datetime) -> None:
+        self._roll_over(at)
+        self._used_up[number] = at
+
+    def counted(self) -> ModelUsage | None:
+        """The day last counted in; None before the first request."""
+        if self._day is None:
+            return None
+        return ModelUsage(day=self._day, requests=dict(self._requests), used_up=dict(self._used_up))
+
+    def _roll_over(self, at: datetime) -> None:
+        day = model_quota_day(at)
+        if day != self._day:
+            self._day = day
+            self._requests.clear()
+            self._used_up.clear()
+
+
 class GeminiClient:
     """``generateContent`` with structured JSON output, spaced and retried."""
 
@@ -201,6 +235,7 @@ class GeminiClient:
         api_root: str = API_ROOT,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
         now: Callable[[], datetime] = lambda: datetime.now(UTC),
+        usage: GeminiUsage | None = None,
     ) -> None:
         """``api_keys``: used in this order, each until its daily quota is used up, so a paid
         key goes last. Keys of one Google project share its quota: only keys of different
@@ -208,7 +243,9 @@ class GeminiClient:
 
         ``max_attempts`` and ``max_retry_delay``: smaller where someone waits for the
         answer (the bot), which gives up rather than wait longer than that to try again.
-        Moving to the next key is no attempt: it is tried at once."""
+        Moving to the next key is no attempt: it is tried at once.
+
+        ``usage``: counts the requests Gemini answered, by key number."""
         if not api_keys:
             msg = "GeminiClient needs an API key"
             raise ValueError(msg)
@@ -222,6 +259,7 @@ class GeminiClient:
         self._max_retry_delay = max_retry_delay
         self._sleep = sleep
         self._now = now
+        self._usage = usage
         self._last_request = -min_interval
         # Requests from several users go one at a time, spaced. Held only for the spacing
         # and the request: nobody waits behind someone else's wait to try again.
@@ -256,6 +294,8 @@ class GeminiClient:
                 )
                 await self._sleep(delay)
                 continue
+            if self._usage is not None:
+                self._usage.request(key + 1, self._now())
             if status == 200:
                 return answer_json(data)
             if status == 429 and is_daily_quota(data):
@@ -287,7 +327,10 @@ class GeminiClient:
         raise QuotaExhaustedError(msg)
 
     def _rest(self, key: int) -> None:
-        back = self._now() + KEY_REST
+        now = self._now()
+        if self._usage is not None:
+            self._usage.used_up(key + 1, now)
+        back = now + KEY_REST
         self._resting[key] = back
         if len(self._keys) > 1:
             # By number, never the key itself.

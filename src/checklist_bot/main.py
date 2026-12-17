@@ -20,13 +20,20 @@ import aiohttp
 from aiogram.exceptions import TelegramUnauthorizedError
 from pydantic import ValidationError
 from sqlalchemy.engine import make_url
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from checklist_bot.application.interfaces.deals import ItemMatcher
-from checklist_bot.application.services.deal_service import DealService
-from checklist_bot.application.services.leaflet_import_service import LeafletImportService
+from checklist_bot.application.read_models import DealNotice, ModelUsage
+from checklist_bot.application.services.deal_service import DealService, MatchReport
+from checklist_bot.application.services.leaflet_import_service import (
+    ImportReport,
+    LeafletImportService,
+)
 from checklist_bot.config import Settings, get_settings
 from checklist_bot.config.settings import DashboardSettings
+from checklist_bot.domain.entities import DealRun
+from checklist_bot.domain.entities.deal_run import model_quota_day
 from checklist_bot.domain.entities.deals import deal_notices_due
 from checklist_bot.domain.enums import Store
 from checklist_bot.infrastructure.deals.gazetkowo import GazetkowoSource
@@ -36,6 +43,7 @@ from checklist_bot.infrastructure.deals.gemini import (
     GeminiClient,
     GeminiItemMatcher,
     GeminiOfferExtractor,
+    GeminiUsage,
 )
 from checklist_bot.infrastructure.persistence.database import (
     create_database_engine,
@@ -107,6 +115,7 @@ async def run(settings: Settings) -> None:
     async with AsyncExitStack() as resources:
         resources.push_async_callback(engine.dispose)
         matcher: ItemMatcher | None = None
+        gemini_usage = GeminiUsage()
         if settings.gemini_api_keys:
             http = await resources.enter_async_context(
                 aiohttp.ClientSession(
@@ -119,6 +128,7 @@ async def run(settings: Settings) -> None:
                     settings,
                     max_attempts=BOT_GEMINI_ATTEMPTS,
                     max_retry_delay=BOT_GEMINI_MAX_RETRY_DELAY,
+                    usage=gemini_usage,
                 )
             )
         dashboard = settings.dashboard
@@ -146,6 +156,8 @@ async def run(settings: Settings) -> None:
                 problems=problems,
                 deployed=await asyncio.to_thread(read_deployed, DEPLOYED_FILE),
                 database_file=sqlite_file(settings.database_url),
+                gemini_keys=len(settings.gemini_api_keys),
+                gemini_usage=gemini_usage.counted,
             )
             dashboard_url = await serve_dashboard(
                 resources, dashboard, settings, session_factory, process
@@ -209,6 +221,7 @@ def gemini_client(
     *,
     max_attempts: int = MAX_ATTEMPTS,
     max_retry_delay: float = MAX_RETRY_DELAY_SECONDS,
+    usage: GeminiUsage | None = None,
 ) -> GeminiClient:
     return GeminiClient(
         http,
@@ -217,6 +230,7 @@ def gemini_client(
         min_interval=settings.gemini_min_interval_seconds,
         max_attempts=max_attempts,
         max_retry_delay=max_retry_delay,
+        usage=usage,
     )
 
 
@@ -232,12 +246,14 @@ async def run_deals(settings: Settings, stores: Sequence[Store] = tuple(Store)) 
         # Deal search is optional: a server without a key is configured, not broken.
         logger.info("Deal search is off: GEMINI_API_KEY is not set")
         return 0
+    started_at = datetime.now(UTC)
+    usage = GeminiUsage()
     engine = create_database_engine(settings.database_url)
     try:
         async with aiohttp.ClientSession(
             timeout=DEALS_HTTP_TIMEOUT, headers={"User-Agent": USER_AGENT}
         ) as http:
-            gemini = gemini_client(http, settings)
+            gemini = gemini_client(http, settings, usage=usage)
             async with create_session_factory(engine)() as session:
                 deals = SqlAlchemyDealRepository(session)
                 uow = SqlAlchemyUnitOfWork(session)
@@ -265,6 +281,9 @@ async def run_deals(settings: Settings, stores: Sequence[Store] = tuple(Store)) 
                     await deal_service.new_deal_notices()
                     if deal_notices_due(datetime.now(UTC))
                     else None
+                )
+                await save_run(
+                    deal_service, deal_run(started_at, report, matching, notices, usage.counted())
                 )
     finally:
         await engine.dispose()
@@ -307,6 +326,42 @@ async def run_deals(settings: Settings, stores: Sequence[Store] = tuple(Store)) 
         "; stopped at Gemini's daily quota" if matching.quota_exhausted else "",
     )
     return 1 if report.failures or matching.failures else 0
+
+
+async def save_run(deal_service: DealService, run: DealRun) -> None:
+    """Save the run for the admin's dashboard, best effort: by now its lists count as told,
+    so a failure here (the database busy too long, say) must not keep their messages back."""
+    try:
+        await deal_service.record_run(run)
+    except SQLAlchemyError as error:
+        logger.warning("Could not save this run for the dashboard: %s", type(error).__name__)
+
+
+def deal_run(
+    started_at: datetime,
+    report: ImportReport,
+    matching: MatchReport | None,
+    notices: Sequence[DealNotice] | None,
+    usage: ModelUsage | None,
+) -> DealRun:
+    """What a run of the deals job did, for the admin's dashboard."""
+    return DealRun.record(
+        started_at=started_at,
+        finished_at=datetime.now(UTC),
+        leaflets_imported=len(report.imported),
+        offers_imported=sum(count for _, count in report.imported),
+        leaflets_deleted=report.deleted,
+        leaflets_postponed=len(report.postponed),
+        lists_matched=0 if matching is None else matching.matched,
+        lists_postponed=0 if matching is None else matching.postponed,
+        lists_told=None if notices is None else len(notices),
+        quota_exhausted=report.quota_exhausted
+        or (matching is not None and matching.quota_exhausted),
+        failures=[*report.failures, *([] if matching is None else matching.failures)],
+        quota_day=model_quota_day(started_at) if usage is None else usage.day,
+        model_requests={} if usage is None else usage.requests,
+        keys_used_up={} if usage is None else usage.used_up,
+    )
 
 
 @dataclass(frozen=True, slots=True)

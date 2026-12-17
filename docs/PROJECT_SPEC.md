@@ -178,18 +178,26 @@ decorations are left out, even when they are in the same leaflet.
 ### 3.6 Administration
 
 - **FR-27** The admin can see how the bot is doing on their phone and laptop, without the
-  server. **Implemented** (stage 1 of 3): a Telegram Mini App, opened with **📊 Dashboard**
+  server. **Implemented** (stages 1 and 2 of 3): a Telegram Mini App, opened with **📊 Dashboard**
   in the admin's `/settings` or the menu button next to their message field, in Telegram on
   the phone, Telegram Desktop or web.telegram.org.
   - **Usage:** users (joined this week, active today and this week), lists (shopping,
     to-do, shared, changed this week), open and completed items.
+  - **Deal search:** each store's leaflets and offers that have not ended and the lists
+    watching it, items muted by members, and the deals job's last 10 runs: leaflets and
+    offers imported, lists matched and told, what waits for a later run, the daily quota
+    reached, and the start of their failures. A warning when no run has finished for over
+    26 hours.
+  - **Gemini:** requests today per API key, by number (#1, #2, never the key), from the
+    deals job and from the bot (matching when members open Deals), and when a key ran out of
+    its daily quota. "Today" is Google's quota day, from midnight Pacific time. The bot's
+    count starts again when it restarts.
   - **Health:** whether Telegram answers, running since, the version deployed and when,
     the bot's peak memory, the database's size, and the last 20 warnings and errors.
   - Counts only: never a list's name, an item or a person's name.
   - Only the admin: Telegram signs who opened it, checked on every request. Needs
     `DASHBOARD_URL` and `DASHBOARD_PORT` on the server (`docs/DEPLOYMENT.md` §3).
-  - Coming: deal search runs and Gemini use per key, and deciding on suggested thank-you
-    phrases.
+  - Coming: deciding on suggested thank-you phrases.
 
 ## 4. Use cases
 
@@ -208,7 +216,7 @@ decorations are left out, even when they are in the same leaflet.
 | UC-11 | Manage members | Owner | **👥 Members**, then **❌ Remove** and confirm. The removed member is told. Editors see **🚪 Leave list** instead. **Implemented.** |
 | UC-12 | Find deals | Member | On a shopping list, **🏷 Find deals**, then ticks stores. Items on offer get a 🏷 with the price; **🏷 Deals** lists the offers. **Implemented.** |
 | UC-13 | Hear of new deals | Member | The day's new leaflets have offers for open items: at noon every member gets "🏷 New deals for 🛒 Groceries" and can tap **🏷 Show deals**, or **🔕 Mute items** to stop hearing about some of them. **Implemented.** |
-| UC-14 | See how the bot is doing | Admin | **📊 Dashboard** in `/settings` or the menu button opens the usage totals and the bot's health. **Implemented.** |
+| UC-14 | See how the bot is doing | Admin | **📊 Dashboard** in `/settings` or the menu button opens the usage totals, deal search, Gemini use and the bot's health. **Implemented.** |
 
 ### Telegram constraint that shapes UC-7, UC-8 and UC-9
 

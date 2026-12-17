@@ -13,7 +13,7 @@ the list due again.
 import logging
 from collections.abc import Mapping, Sequence, Set
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, timedelta
 from uuid import UUID
 
 from checklist_bot.application.interfaces.clock import Clock, utc_now
@@ -37,7 +37,7 @@ from checklist_bot.application.read_models import (
     ListChange,
 )
 from checklist_bot.application.services.access import other_members, require_membership
-from checklist_bot.domain.entities import Checklist, ListItem, Offer, User
+from checklist_bot.domain.entities import Checklist, DealRun, ListItem, Offer, User
 from checklist_bot.domain.entities.deals import (
     OfferSearch,
     cheapest_first,
@@ -53,6 +53,8 @@ from checklist_bot.domain.exceptions import (
 
 logger = logging.getLogger(__name__)
 
+# Runs of the deals job the admin's dashboard can show.
+RUNS_KEPT = timedelta(days=30)
 # Offers kept per item, of those running today and of those starting later each: "milk"
 # can match dozens; the Deals screen shows three.
 MAX_MATCHES_PER_ITEM = 8
@@ -183,6 +185,12 @@ class DealService:
             # The button came from someone else's list, or the actor has left it.
             raise ItemNotFoundError from None
         return item, checklist
+
+    async def record_run(self, run: DealRun) -> None:
+        """Save what a run of the deals job did, and forget runs older than ``RUNS_KEPT``."""
+        await self._deals.add_run(run)
+        await self._deals.delete_runs_before(run.started_at - RUNS_KEPT)
+        await self._uow.commit()
 
     async def needs_matching(self, *, actor: User, list_id: UUID) -> bool:
         """Whether showing the list's deals asks the AI model first, which takes a while."""

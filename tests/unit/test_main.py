@@ -3,15 +3,30 @@ configuration error, and alerts the admin when the deals job fails."""
 
 import re
 from collections.abc import Iterator
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
 import pytest
 from aiogram.exceptions import TelegramUnauthorizedError
 from aiogram.methods import GetMe
+from sqlalchemy.exc import OperationalError
 
 from checklist_bot import main as entry_point
+from checklist_bot.application.interfaces.deals import LeafletRef
+from checklist_bot.application.read_models import ModelUsage
+from checklist_bot.application.services.deal_service import DealService, MatchReport
+from checklist_bot.application.services.leaflet_import_service import ImportReport
 from checklist_bot.config import Settings, get_settings
+from checklist_bot.domain.entities import DealRun
 from checklist_bot.domain.enums import Store
+from fakes import (
+    FakeChecklistRepository,
+    FakeDealRepository,
+    FakeItemMatcher,
+    FakeItemRepository,
+    FakeUnitOfWork,
+    FakeUserRepository,
+)
 
 UNIT = Path(__file__).resolve().parents[2] / "deploy" / "checklist-bot.service"
 
@@ -144,3 +159,74 @@ def test_a_store_without_the_deals_command_is_refused() -> None:
         entry_point.main(["--store", "lidl"])
 
     assert stopped.value.code == 2
+
+
+def test_a_deals_run_records_its_counts_failures_and_gemini_use() -> None:
+    started = datetime(2026, 12, 17, 11, 0, tzinfo=UTC)
+    ref = LeafletRef(
+        store=Store.LIDL,
+        source_id="1",
+        title="Lidl",
+        url="https://www.gazetkowo.pl/x",
+        valid_from=date(2026, 12, 15),
+        valid_until=date(2026, 12, 20),
+    )
+    report = ImportReport(
+        imported=[(ref, 120), (ref, 30)], failures=["HEBE: down"], postponed=["x"], deleted=2
+    )
+    matching = MatchReport(matched=4, failures=["list 1: bad"], postponed=1, quota_exhausted=True)
+    used_up = started + timedelta(minutes=1)
+    usage = ModelUsage(day=date(2026, 12, 17), requests={1: 6, 2: 2}, used_up={1: used_up})
+
+    run = entry_point.deal_run(started, report, matching, None, usage)
+
+    assert run.started_at == started
+    assert run.finished_at >= started
+    assert (run.leaflets_imported, run.offers_imported, run.leaflets_deleted) == (2, 150, 2)
+    assert (run.leaflets_postponed, run.lists_matched, run.lists_postponed) == (1, 4, 1)
+    assert run.lists_told is None  # before noon
+    assert run.quota_exhausted
+    assert run.failures == ["HEBE: down", "list 1: bad"]
+    assert run.quota_day == date(2026, 12, 17)
+    assert run.model_requests == {1: 6, 2: 2}
+    assert run.keys_used_up == {1: used_up}
+
+
+def test_a_deals_run_stopped_at_the_quota_before_matching_asked_gemini_nothing() -> None:
+    started = datetime(2026, 12, 17, 7, 0, tzinfo=UTC)  # 16 December in California
+
+    run = entry_point.deal_run(started, ImportReport(quota_exhausted=True), None, [], None)
+
+    assert (run.lists_matched, run.lists_told, run.quota_exhausted) == (0, 0, True)
+    assert run.quota_day == date(2026, 12, 16)
+    assert run.model_requests == {}
+
+
+class LockedDealRepository(FakeDealRepository):
+    async def add_run(self, run: DealRun) -> None:
+        raise OperationalError("INSERT INTO deal_runs", {}, Exception("database is locked"))
+
+
+async def test_a_run_the_database_cannot_save_only_logs_a_warning(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The noon run's lists already count as told: their messages must still go out."""
+    items = FakeItemRepository()
+    checklists = FakeChecklistRepository(items)
+    uow = FakeUnitOfWork()
+    service = DealService(
+        checklists,
+        items,
+        LockedDealRepository(checklists, items),
+        FakeUserRepository(),
+        uow,
+        matcher=FakeItemMatcher(),
+    )
+    run = entry_point.deal_run(
+        datetime(2026, 12, 17, 11, 0, tzinfo=UTC), ImportReport(), None, [], None
+    )
+
+    await entry_point.save_run(service, run)
+
+    assert uow.commits == 0
+    assert "Could not save this run for the dashboard: OperationalError" in caplog.text

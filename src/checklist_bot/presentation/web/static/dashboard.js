@@ -54,6 +54,112 @@ function renderUsage(usage) {
   );
 }
 
+function plural(count, one, many) {
+  return `${count} ${count === 1 ? one : many}`;
+}
+
+function table(headings, rows) {
+  const made = element("table");
+  const head = element("tr");
+  headings.forEach((heading) => head.append(element("th", "", heading)));
+  made.append(element("thead"), element("tbody"));
+  made.tHead.append(head);
+  rows.forEach((cells) => {
+    const line = element("tr");
+    cells.forEach((cell) => line.append(element("td", "", cell)));
+    made.tBodies[0].append(line);
+  });
+  return made;
+}
+
+function runSummary(run) {
+  const parts = [
+    run.leaflets_imported
+      ? `${plural(run.leaflets_imported, "new leaflet", "new leaflets")} (${run.offers_imported} offers)`
+      : "No new leaflets",
+    `${plural(run.lists_matched, "list", "lists")} matched`,
+    run.lists_told === null ? "messages wait for noon" : `${run.lists_told} told`,
+  ];
+  if (run.leaflets_deleted) parts.push(`${run.leaflets_deleted} ended deleted`);
+  const waiting = run.leaflets_postponed + run.lists_postponed;
+  if (waiting) parts.push(`${waiting} left for later (Gemini busy)`);
+  if (run.quota_exhausted) parts.push("stopped at the daily quota");
+  return parts.join(" · ");
+}
+
+function renderDeals(deals) {
+  const box = document.getElementById("deals");
+  if (!deals.on) {
+    box.replaceChildren(element("p", "empty", "Off: the server has no Gemini key."));
+    return;
+  }
+  const parts = [];
+  if (deals.overdue) {
+    parts.push(
+      element(
+        "p",
+        "bad",
+        deals.runs.length
+          ? "⚠️ No run has finished for over a day. Check the deals timer."
+          : "⚠️ No run recorded yet.",
+      ),
+    );
+  }
+  parts.push(
+    table(
+      ["Store", "Leaflets", "Offers", "Lists"],
+      deals.stores.map((store) => [store.name, store.leaflets, store.offers, store.lists]),
+    ),
+    element("p", "note", `${plural(deals.muted_items, "item", "items")} muted by members.`),
+    element("h3", "", "Recent runs"),
+  );
+  const runs = element("ol");
+  if (deals.runs.length === 0) runs.append(element("li", "empty", "None in the last 30 days."));
+  deals.runs.forEach((run) => {
+    const item = element("li");
+    const meta = element("div", "problem-meta");
+    const minutes = Math.max(1, Math.round(run.seconds / 60));
+    meta.textContent = `${when(run.started_at)} · ${minutes} min`;
+    item.append(meta, element("div", "", runSummary(run)));
+    if (run.failure_count) {
+      item.append(element("div", "bad", `⚠️ ${plural(run.failure_count, "problem", "problems")}`));
+      run.failures.forEach((failure) => item.append(element("div", "failure", failure)));
+    }
+    runs.append(item);
+  });
+  parts.push(runs);
+  box.replaceChildren(...parts);
+}
+
+function renderGemini(deals, health) {
+  const box = document.getElementById("gemini");
+  if (!deals.on) {
+    box.replaceChildren(element("p", "empty", "Off: the server has no Gemini key."));
+    return;
+  }
+  const rows = deals.keys.map((key) => [
+    `#${key.number}`,
+    key.job_requests,
+    key.bot_requests,
+    key.used_up_at
+      ? `Used up ${new Date(key.used_up_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`
+      : "OK",
+  ]);
+  const quotaTable = table(["Key", "Job", "Bot", "Today"], rows);
+  quotaTable.querySelectorAll("tbody tr").forEach((line, index) => {
+    if (deals.keys[index].used_up_at) line.lastChild.className = "bad";
+  });
+  box.replaceChildren(
+    element("p", "note", `Requests on quota day ${deals.quota_day}, which starts at midnight Pacific time.`),
+    quotaTable,
+    element(
+      "p",
+      "note",
+      `Job: the daily deals runs. Bot: matching when members open Deals, counted since the bot started (${ago(health.started_at)}).`,
+    ),
+  );
+}
+
 function row(list, label, value, className) {
   list.append(element("dt", "", label), element("dd", className || "", value));
 }
@@ -121,6 +227,8 @@ async function load() {
       return;
     }
     renderUsage(body.usage);
+    renderDeals(body.deals);
+    renderGemini(body.deals, body.health);
     renderHealth(body.health);
     statusLine.hidden = true;
     cards.hidden = false;

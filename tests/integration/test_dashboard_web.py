@@ -2,7 +2,7 @@
 
 import json
 import logging
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -10,11 +10,15 @@ from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from checklist_bot.domain.entities import Checklist, ListItem, ListMember, User
+from checklist_bot.application.read_models import ModelUsage
+from checklist_bot.domain.entities import Checklist, DealRun, ListItem, ListMember, User
 from checklist_bot.domain.enums import ListType
 from checklist_bot.infrastructure.persistence.repositories.checklist_repository import (
     SqlAlchemyChecklistRepository,
     SqlAlchemyItemRepository,
+)
+from checklist_bot.infrastructure.persistence.repositories.deal_repository import (
+    SqlAlchemyDealRepository,
 )
 from checklist_bot.infrastructure.persistence.repositories.user_repository import (
     SqlAlchemyUserRepository,
@@ -169,6 +173,8 @@ async def test_the_admin_gets_totals_and_health_but_nothing_people_wrote(
     assert health["database_mb"] == 1.0
     assert health["memory_peak_mb"] > 0
     assert [p["message"] for p in health["problems"]] == ["Could not notify user 7"]
+    assert body["deals"]["on"] is False  # no Gemini key
+    assert body["deals"]["keys"] == []
     for written in ("Zwiebelkuchen", "Quittengelee", "Zofia", "zofia"):
         assert written not in text
 
@@ -185,3 +191,55 @@ def test_the_deployed_version_is_read_from_what_update_sh_wrote(tmp_path: Path) 
     assert read_deployed(deployed) == Deployed(
         commit="abc1234", subject="feat(bot): add x", deployed_at=None
     )
+
+
+async def test_the_admin_sees_deal_search_and_gemini_use_by_key_number(
+    session_factory: SessionFactory,
+) -> None:
+    today = date(2026, 12, 17)
+    async with session_factory() as session, session.begin():
+        await SqlAlchemyDealRepository(session).add_run(
+            DealRun.record(
+                started_at=NOW - timedelta(hours=1),
+                finished_at=NOW - timedelta(minutes=58),
+                leaflets_imported=2,
+                offers_imported=310,
+                leaflets_deleted=1,
+                leaflets_postponed=0,
+                lists_matched=3,
+                lists_postponed=0,
+                lists_told=2,
+                quota_exhausted=False,
+                failures=["HEBE: gazetkowo answered HTTP 503"],
+                quota_day=today,
+                model_requests={1: 20},
+                keys_used_up={},
+            )
+        )
+    bot = process(
+        gemini_keys=2,
+        gemini_usage=lambda: ModelUsage(day=today, requests={2: 3}, used_up={}),
+    )
+
+    async with client(session_factory, bot) as http:
+        response = await http.get("/api/overview", headers=signed_in(ADMIN))
+        body = await response.json()
+
+    deals = body["deals"]
+    assert (deals["on"], deals["overdue"], deals["quota_day"]) == (True, False, "2026-12-17")
+    assert deals["keys"] == [
+        {"number": 1, "job_requests": 20, "bot_requests": 0, "used_up_at": None},
+        {"number": 2, "job_requests": 0, "bot_requests": 3, "used_up_at": None},
+    ]
+    [run] = deals["runs"]
+    assert run["started_at"] == (NOW - timedelta(hours=1)).isoformat()
+    assert (run["seconds"], run["offers_imported"], run["lists_told"]) == (120, 310, 2)
+    assert (run["failure_count"], run["failures"]) == (1, ["HEBE: gazetkowo answered HTTP 503"])
+    assert [store["name"] for store in deals["stores"]] == [
+        "Lidl",
+        "Biedronka",
+        "Auchan",
+        "Rossmann",
+        "Hebe",
+    ]
+    assert deals["muted_items"] == 0

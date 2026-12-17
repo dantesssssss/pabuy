@@ -2,9 +2,9 @@
 
 A web server in front (Caddy on the server, docs/DEPLOYMENT.md §3) gives it the https://
 address Telegram requires. The page holds no data: it asks ``/api/overview``, sending the
-init data Telegram signed (``auth.py``), and only the admin gets an answer. It shows counts
-and the bot's health, never anything people wrote. One database session per request, as
-``DatabaseMiddleware`` opens one per update; it only reads.
+init data Telegram signed (``auth.py``), and only the admin gets an answer. It shows counts,
+deal search and Gemini use, and the bot's health, never anything people wrote. One database
+session per request, as ``DatabaseMiddleware`` opens one per update; it only reads.
 """
 
 import asyncio
@@ -21,12 +21,14 @@ from typing import Any
 from aiohttp import web
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from checklist_bot.application.read_models import DealSearchView, ModelUsage
 from checklist_bot.application.services.dashboard_service import DashboardService
 from checklist_bot.domain.exceptions import NotAdminError
 from checklist_bot.infrastructure.persistence.repositories.dashboard_repository import (
     SqlAlchemyDashboardRepository,
 )
 from checklist_bot.presentation.telegram.health import PollingHealth
+from checklist_bot.presentation.telegram.texts import STORE_NAMES
 from checklist_bot.presentation.web.auth import signed_in_telegram_id
 from checklist_bot.presentation.web.problems import RecentProblems
 
@@ -79,6 +81,9 @@ class BotProcess:
     problems: RecentProblems
     deployed: Deployed | None
     database_file: Path | None
+    gemini_keys: int = 0
+    # The bot's own requests to Gemini (matching when members open Deals); None: no count.
+    gemini_usage: Callable[[], ModelUsage | None] = lambda: None
 
 
 def create_dashboard_app(
@@ -104,10 +109,19 @@ def create_dashboard_app(
             )
             try:
                 usage = await service.usage(telegram_id=telegram_id)
+                deals = await service.deal_search(
+                    telegram_id=telegram_id,
+                    api_keys=process.gemini_keys,
+                    bot_usage=process.gemini_usage(),
+                )
             except NotAdminError as error:
                 return _error(403, str(error))
         return web.json_response(
-            {"usage": dataclasses.asdict(usage), "health": await _health(process)},
+            {
+                "usage": dataclasses.asdict(usage),
+                "deals": _deal_search(deals),
+                "health": await _health(process),
+            },
             dumps=_dumps,
         )
 
@@ -131,6 +145,42 @@ async def start_dashboard(app: web.Application, port: int) -> web.AppRunner:
         await runner.cleanup()
         raise
     return runner
+
+
+def _deal_search(view: DealSearchView) -> dict[str, Any]:
+    return {
+        "on": view.on,
+        "overdue": view.overdue,
+        "runs": [
+            {
+                "started_at": run.started_at,
+                "seconds": round((run.finished_at - run.started_at).total_seconds()),
+                "leaflets_imported": run.leaflets_imported,
+                "offers_imported": run.offers_imported,
+                "leaflets_deleted": run.leaflets_deleted,
+                "leaflets_postponed": run.leaflets_postponed,
+                "lists_matched": run.lists_matched,
+                "lists_postponed": run.lists_postponed,
+                "lists_told": run.lists_told,
+                "quota_exhausted": run.quota_exhausted,
+                "failure_count": run.failure_count,
+                "failures": run.failures,
+            }
+            for run in view.runs
+        ],
+        "stores": [
+            {
+                "name": STORE_NAMES[store.store],
+                "leaflets": store.leaflets,
+                "offers": store.offers,
+                "lists": store.lists,
+            }
+            for store in view.stores
+        ],
+        "muted_items": view.muted_items,
+        "quota_day": view.quota_day.isoformat(),
+        "keys": [dataclasses.asdict(key) for key in view.keys],
+    }
 
 
 async def _health(process: BotProcess) -> dict[str, Any]:

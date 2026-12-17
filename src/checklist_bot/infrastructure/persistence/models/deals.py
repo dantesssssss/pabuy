@@ -135,3 +135,30 @@ class MutedDealItemModel(Base):
         ForeignKey("list_items.id", ondelete="CASCADE"), primary_key=True
     )
     muted_at: Mapped[datetime] = mapped_column(UtcDateTime)
+
+
+class DealRunModel(Base):
+    """What a run of the deals job did, for the admin's dashboard; kept for 30 days."""
+
+    __tablename__ = "deal_runs"
+
+    id: Mapped[UUID] = mapped_column(primary_key=True)
+    # Indexed: the dashboard reads the latest runs, and old ones are deleted by it.
+    started_at: Mapped[datetime] = mapped_column(UtcDateTime, index=True)
+    finished_at: Mapped[datetime] = mapped_column(UtcDateTime)
+    leaflets_imported: Mapped[int] = mapped_column(Integer)
+    offers_imported: Mapped[int] = mapped_column(Integer)
+    leaflets_deleted: Mapped[int] = mapped_column(Integer)
+    leaflets_postponed: Mapped[int] = mapped_column(Integer)
+    lists_matched: Mapped[int] = mapped_column(Integer)
+    lists_postponed: Mapped[int] = mapped_column(Integer)
+    # NULL: a run before noon, which tells no one (deal_notices_due).
+    lists_told: Mapped[int | None] = mapped_column(Integer)
+    quota_exhausted: Mapped[bool] = mapped_column(Boolean)
+    failure_count: Mapped[int] = mapped_column(Integer)
+    # The first few failures, cut short (DealRun.record).
+    failures: Mapped[list[str]] = mapped_column(JSON)
+    quota_day: Mapped[date] = mapped_column(Date, index=True)
+    # By API key number as a string (JSON object keys): requests, and ISO 8601 times.
+    model_requests: Mapped[dict[str, int]] = mapped_column(JSON)
+    keys_used_up: Mapped[dict[str, str]] = mapped_column(JSON)
