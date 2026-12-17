@@ -18,6 +18,7 @@ SETTINGS_ENV_VARS = (
     "GEMINI_MODEL",
     "GEMINI_MIN_INTERVAL_SECONDS",
     "ALERT_CHAT_ID",
+    "HEALTH_PORT",
 )
 FAKE_TOKEN = "123456:test-token"
 
@@ -152,6 +153,35 @@ def test_an_admin_that_is_not_a_persons_telegram_id_is_rejected(
 
     with pytest.raises(ValidationError, match="ALERT_CHAT_ID"):
         Settings(_env_file=None)
+
+
+@pytest.mark.parametrize(("value", "port"), [("8080", 8080), ("", None)])
+def test_the_health_page_port_is_optional(
+    monkeypatch: pytest.MonkeyPatch, value: str, port: int | None
+) -> None:
+    monkeypatch.setenv("BOT_TOKEN", FAKE_TOKEN)
+    monkeypatch.setenv("HEALTH_PORT", value)
+
+    assert Settings(_env_file=None).health_port == port
+
+
+@pytest.mark.parametrize("value", ["0", "70000", "http"])
+def test_a_health_port_that_is_no_port_is_rejected(
+    monkeypatch: pytest.MonkeyPatch, value: str
+) -> None:
+    monkeypatch.setenv("BOT_TOKEN", FAKE_TOKEN)
+    monkeypatch.setenv("HEALTH_PORT", value)
+
+    with pytest.raises(ValidationError, match="health_port"):
+        Settings(_env_file=None)
+
+
+def test_the_server_has_a_health_page_on_the_port_azure_asks() -> None:
+    """The unit sets the port for env files from before the setting; the template agrees."""
+    unit = SERVICE_UNIT.read_text(encoding="utf-8").splitlines()
+
+    assert "Environment=HEALTH_PORT=8080" in unit
+    assert Settings(_env_file=SERVER_ENV_EXAMPLE).health_port == 8080
 
 
 def test_unknown_log_level_is_rejected(monkeypatch: pytest.MonkeyPatch) -> None:

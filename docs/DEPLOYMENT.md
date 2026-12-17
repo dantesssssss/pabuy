@@ -33,7 +33,8 @@ every 10 seconds, including a wrong `DATABASE_URL`, which makes the migration st
 
 No port needs to be open: long polling only makes outgoing HTTPS requests to
 `api.telegram.org` (and, with deal search on, `generativelanguage.googleapis.com`), and
-deploys are fetched from GitHub, never pushed to the server (§4).
+deploys are fetched from GitHub, never pushed to the server (§4). The bot's health page
+listens on `127.0.0.1:8080`, inside the VM only, for Azure's health check (§3, step 8).
 
 **Deal search.** Every day at about 09:30 and again at 12:00 Polish time
 `checklist-bot-deals.timer` runs `checklist-bot deals` once, as the bot's user and in the
@@ -160,6 +161,22 @@ Run these on the VM (`ssh azureuser@<vm-public-ip>`), as your admin user.
    systemd-analyze security checklist-bot.service
    ```
 
+8. **Azure's health state** (optional). The VM's *Health state* in the portal comes from the
+   Application Health extension, which asks a web page on the VM every few seconds. The
+   bot serves one at `http://127.0.0.1:8080/health` (`HEALTH_PORT`, set by the unit): 200
+   while Telegram answers its polls, 503 when it has not for two minutes (Telegram out of
+   reach, a revoked token), and nothing at all when the bot is down. From your computer,
+   with the Azure CLI, point the extension at it (otherwise it asks a port where nothing
+   listens, such as 80, and the VM shows *Unhealthy*). Keep version 1.0, binary health
+   states: 2.0 wants a JSON answer and would show *Unknown*.
+
+   ```bash
+   az vm extension set -g <group> --vm-name <vm> \
+     --publisher Microsoft.ManagedServices --name ApplicationHealthLinux --version 1.0 \
+     --extension-instance-name HealthExtension \
+     --settings '{"protocol": "http", "port": 8080, "requestPath": "/health", "intervalInSeconds": 5, "numberOfProbes": 1}'
+   ```
+
 ## 4. Deploying a new version
 
 **From GitHub, the usual way.** Open the repository's **Actions** tab, choose **Deploy**, and
@@ -229,6 +246,7 @@ sudo systemctl restart checklist-bot              # restart, e.g. after changing
 sudo nano /etc/checklist-bot/env                  # change a setting (restart afterwards)
 systemctl list-timers checklist-bot-backup.timer  # when the next backup runs
 systemctl list-timers checklist-bot-deals.timer   # when the next leaflet import runs
+curl -s localhost:8080/health                     # "ok" while the bot hears from Telegram
 ```
 
 To turn deal search on later, set `GEMINI_API_KEY` in `/etc/checklist-bot/env` and
@@ -382,6 +400,7 @@ journalctl -u 'checklist-bot-alert@*' -n 5     # what the alert did
 | The leaflet import failed, or imported nothing | `journalctl -u checklist-bot-deals --since today` says why, one line per store or leaflet: gazetkowo.pl unreachable or changed ("no leaflet list", "no page list": the site's layout changed and `infrastructure/deals/gazetkowo.py` needs updating), or Gemini refusing ("HTTP 400 … API key not valid": check `GEMINI_API_KEY`). "Gemini is too busy for …; it waits for the next run" (HTTP 503, "high demand"): the free tier was overloaded for minutes on end, nothing to fix and no alert; what was read is kept and the next run (at noon, or the next morning) reads on. "Deal search is off": no key is set. "stopped at Gemini's daily quota" is expected while the first import catches up. No `checklist-bot-deals.timer` in `systemctl list-timers`: run `update.sh HEAD` once (§4). |
 | A list says "Couldn't look for new deals just now" | Gemini did not answer the bot within two tries. `journalctl -u checklist-bot --since today` shows "Could not match list … with offers" and Google's reason. Usually a busy free tier ("HTTP 503") or its daily quota ("HTTP 429"), which pass; "Matching failed" lines from the morning job mean the same. No 🏷 buttons at all: the bot started without `GEMINI_API_KEY` ("deal search off" in its first log lines). |
 | No message about new deals | Messages go out from noon: before then, the morning run's log says "New-deal messages wait for the run at noon". After that, expected unless the day's leaflets brought offers for open items of a list that watches stores; offers already there when a store was chosen are never announced. `journalctl -u checklist-bot-deals --since today` shows "Told members of N lists about new deals" after the noon run. A list matched with errors ("Matching failed") is told on a later run. A member who blocked the bot is skipped ("Could not notify user"). |
+| The portal shows *Health state: Unhealthy* | `curl -s localhost:8080/health` on the VM. No answer: the bot is down (`systemctl status checklist-bot`), or its first log lines say "health page off" or "No health page on port …" (the port is taken, or below 1024). "no answer from Telegram": the bot runs but Telegram has not answered a poll for two minutes; its log says why (network, `TelegramUnauthorizedError`). "ok": the extension asks another port or path (§3, step 8). *Unknown* instead: the extension is version 2.0; set it up again with `--version 1.0`. |
 | A failure sent no alert | `journalctl -u 'checklist-bot-alert@*'` says why: `ALERT_CHAT_ID` not set, Telegram unreachable, or "chat not found" (that person never pressed Start in the bot). |
 | The bot does not answer and SSH times out ("Connection timed out during banner exchange") | Most likely out of memory. Check from your computer with the Azure CLI: `az vm get-instance-view -g <group> -n <vm>` shows the agent "Not Ready", and `az vm boot-diagnostics get-boot-log -g <group> -n <vm>` shows "Out of memory: Killed process" lines. A restart cannot finish on a frozen VM: stop it (deallocate) and start it again in the portal or with `az vm deallocate` and `az vm start`. A static public IP survives that. Then check `swapon --show` lists the swap file (§3, step 1). |
 

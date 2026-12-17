@@ -51,6 +51,10 @@ class Settings(DatabaseSettings):
     # The admin: a person's Telegram ID. The server's alerts go there (deploy/alert.sh), and
     # the bot asks them to approve the thank-you phrases users suggest. None: no suggestions.
     admin_telegram_id: int | None = Field(default=None, gt=0, validation_alias="ALERT_CHAT_ID")
+    # Port of the bot's health page on 127.0.0.1, for the server's monitoring (Azure's
+    # Application Health extension). None: no health page. A port the bot may not use (below
+    # 1024, or taken) is logged at startup and the bot runs without the page.
+    health_port: int | None = Field(default=None, ge=1, le=65535)
 
     @field_validator("bot_token")
     @classmethod
@@ -72,10 +76,11 @@ class Settings(DatabaseSettings):
             return tuple(dict.fromkeys(key.strip() for key in value.split(",") if key.strip()))
         return value
 
-    @field_validator("admin_telegram_id", mode="before")
+    @field_validator("admin_telegram_id", "health_port", mode="before")
     @classmethod
-    def _blank_is_no_admin(cls, value: object) -> object:
-        """``ALERT_CHAT_ID=`` in an env file means no admin, as it means no alerts."""
+    def _blank_is_none(cls, value: object) -> object:
+        """``ALERT_CHAT_ID=`` in an env file means no admin, as it means no alerts, and
+        ``HEALTH_PORT=`` no health page."""
         return None if isinstance(value, str) and not value.strip() else value
 
     @field_validator("gemini_model", mode="before")

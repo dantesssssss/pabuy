@@ -54,6 +54,11 @@ from checklist_bot.presentation.telegram.dispatcher import (
     SHUTDOWN_GRACE_SECONDS,
     create_dispatcher,
 )
+from checklist_bot.presentation.telegram.health import (
+    HeardFromTelegram,
+    PollingHealth,
+    start_health_page,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -105,11 +110,25 @@ async def run(settings: Settings) -> None:
             item_matcher=matcher,
             admin_telegram_id=settings.admin_telegram_id,
         )
+        health_page = "off"
+        if settings.health_port is not None:
+            health = PollingHealth()
+            bot.session.middleware(HeardFromTelegram(health))
+            try:
+                runner = await start_health_page(health, settings.health_port)
+            except OSError as error:
+                # The bot matters more than its health page: it runs without one.
+                logger.warning("No health page on port %d: %s", settings.health_port, error)
+            else:
+                resources.push_async_callback(runner.cleanup)
+                health_page = f"on port {settings.health_port}"
         logger.info(
-            "Starting long polling (environment=%s, deal search %s, phrase suggestions %s)",
+            "Starting long polling (environment=%s, deal search %s, phrase suggestions %s, "
+            "health page %s)",
             settings.environment,
             "on" if matcher else "off",
             "on" if settings.admin_telegram_id else "off",
+            health_page,
         )
         # When polling stops, aiogram waits for updates still being handled (they may report
         # changes), runs the shutdown hooks (they deliver pending digests), then closes the

@@ -14,6 +14,9 @@ Type=exec
 User=checklist-bot
 Group=checklist-bot
 WorkingDirectory=/opt/checklist-bot
+# The health page Azure's Application Health extension asks (docs/DEPLOYMENT.md §3). The env
+# file overrides it: HEALTH_PORT= there turns it off.
+Environment=HEALTH_PORT=8080
 # BOT_TOKEN, DATABASE_URL, LOG_LEVEL, ENVIRONMENT. Template: deploy/checklist-bot.env.example
 EnvironmentFile=/etc/checklist-bot/env
 # /var/lib/checklist-bot, owned by the service user: the database and its backups.
