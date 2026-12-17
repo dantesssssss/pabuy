@@ -1,14 +1,15 @@
 """Thanking another member: who may be thanked, which thank-you is shown and sent; and
 thank-you phrases users suggest for the admin to approve."""
 
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 
 from checklist_bot.application.read_models import SettingsView
 from checklist_bot.application.services.thanks_service import ThanksService
-from checklist_bot.domain.entities import Checklist, ListMember, User
+from checklist_bot.domain.entities import Checklist, ListMember, ThankYouPhrase, User
 from checklist_bot.domain.entities.thank_you_phrase import MAX_PENDING_SUGGESTIONS, phrase_key
 from checklist_bot.domain.entities.thanks import MAX_THANKS_MESSAGE_LENGTH
 from checklist_bot.domain.enums import ListType, PhraseStatus
@@ -278,6 +279,39 @@ async def test_only_the_admin_reviews_and_decides(h: Harness) -> None:
     with pytest.raises(PhraseAlreadyDecidedError, match="already added"):
         await h.service.decide(actor=h.admin, phrase_id=suggestion.phrase.id, approve=False)
     assert (await h.service.settings(h.boris)).pending is None
+
+
+class ReadsBeforeDeciding(FakeThankYouPhraseRepository):
+    """Reads a phrase as it was suggested: as if someone decided it after this read."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.suggested: dict[UUID, ThankYouPhrase] = {}
+
+    async def add(self, phrase: ThankYouPhrase) -> bool:
+        self.suggested[phrase.id] = replace(phrase)
+        return await super().add(phrase)
+
+    async def get(self, phrase_id: UUID) -> ThankYouPhrase | None:
+        phrase = self.suggested.get(phrase_id)
+        return None if phrase is None else replace(phrase)
+
+
+async def test_a_suggestion_decided_meanwhile_keeps_the_first_decision(h: Harness) -> None:
+    """A double tap, or Telegram and the dashboard at once: both read it while pending."""
+    phrases = ReadsBeforeDeciding()
+    service = ThanksService(
+        h.checklists, h.users, phrases, h.uow, admin_telegram_id=ADMIN_ID, clock=lambda: h.now
+    )
+    suggestion = await service.suggest(actor=h.boris, text="Gracias amigo")
+    await service.decide(actor=h.admin, phrase_id=suggestion.phrase.id, approve=True)
+    commits = h.uow.commits
+
+    with pytest.raises(PhraseAlreadyDecidedError):
+        await service.decide(actor=h.admin, phrase_id=suggestion.phrase.id, approve=False)
+
+    assert phrases.phrases[suggestion.phrase.id].status is PhraseStatus.APPROVED
+    assert h.uow.commits == commits
 
 
 async def test_settings_show_the_admin_how_many_suggestions_wait(h: Harness) -> None:

@@ -1,19 +1,22 @@
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
+from uuid import uuid4
 
 import pytest
 
 from checklist_bot.application.read_models import (
     KeyUse,
     ModelUsage,
+    PhraseQueue,
     StoreDeals,
     UsageTotals,
 )
 from checklist_bot.application.services.dashboard_service import (
+    PHRASES_SHOWN,
     RUN_OVERDUE_AFTER,
     DashboardService,
 )
-from checklist_bot.domain.entities import DealRun
+from checklist_bot.domain.entities import DealRun, ThankYouPhrase
 from checklist_bot.domain.enums import Store
 from checklist_bot.domain.exceptions import NotAdminError
 
@@ -61,6 +64,8 @@ class FakeDashboardRepository:
         self.windows: list[tuple[datetime, datetime]] = []
         self.runs: list[DealRun] = []
         self.store_days: list[date] = []
+        self.phrases: list[ThankYouPhrase] = []
+        self.phrase_limits: list[int] = []
 
     async def usage_totals(self, *, day_ago: datetime, week_ago: datetime) -> UsageTotals:
         self.windows.append((day_ago, week_ago))
@@ -78,6 +83,13 @@ class FakeDashboardRepository:
 
     async def muted_item_count(self) -> int:
         return 3
+
+    async def pending_phrases(self, limit: int) -> list[ThankYouPhrase]:
+        self.phrase_limits.append(limit)
+        return self.phrases[:limit]
+
+    async def pending_phrase_count(self) -> int:
+        return len(self.phrases)
 
 
 @pytest.fixture
@@ -102,6 +114,8 @@ async def test_nobody_else_sees_anything(service: DashboardService) -> None:
         await service.usage(telegram_id=7)
     with pytest.raises(NotAdminError):
         await service.deal_search(telegram_id=7, api_keys=1, bot_usage=None)
+    with pytest.raises(NotAdminError):
+        await service.phrase_queue(telegram_id=7)
 
 
 async def test_without_an_admin_nobody_does() -> None:
@@ -187,3 +201,19 @@ async def test_without_a_key_deal_search_is_off_and_never_overdue(
     assert not view.on
     assert not view.overdue
     assert view.keys == []
+
+
+async def test_the_admin_sees_how_many_phrases_wait_and_the_oldest(
+    service: DashboardService, repository: FakeDashboardRepository
+) -> None:
+    repository.phrases = [
+        ThankYouPhrase.suggest(text=f"Danke {n}", by=uuid4(), now=NOW - timedelta(hours=n))
+        for n in range(PHRASES_SHOWN + 2)
+    ]
+
+    queue = await service.phrase_queue(telegram_id=ADMIN)
+
+    assert queue == PhraseQueue(
+        waiting=PHRASES_SHOWN + 2, oldest=repository.phrases[:PHRASES_SHOWN]
+    )
+    assert repository.phrase_limits == [PHRASES_SHOWN]

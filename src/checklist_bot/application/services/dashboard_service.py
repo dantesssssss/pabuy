@@ -8,6 +8,7 @@ from checklist_bot.application.read_models import (
     DealSearchView,
     KeyUse,
     ModelUsage,
+    PhraseQueue,
     UsageTotals,
 )
 from checklist_bot.domain.entities.deal_run import model_quota_day
@@ -17,6 +18,8 @@ from checklist_bot.domain.exceptions import NotAdminError
 DAY = timedelta(days=1)
 WEEK = timedelta(days=7)
 RECENT_RUNS = 10
+# Suggestions shown at once; deciding on them shows the next.
+PHRASES_SHOWN = 20
 # The job runs twice a day: a day and a bit without a finished run means it stopped.
 RUN_OVERDUE_AFTER = timedelta(hours=26)
 
@@ -43,6 +46,14 @@ class DashboardService:
         self.require_admin(telegram_id)
         now = self._clock()
         return await self._dashboard.usage_totals(day_ago=now - DAY, week_ago=now - WEEK)
+
+    async def phrase_queue(self, *, telegram_id: int) -> PhraseQueue:
+        """Suggested thank-you phrases waiting for the admin, the oldest first."""
+        self.require_admin(telegram_id)
+        return PhraseQueue(
+            waiting=await self._dashboard.pending_phrase_count(),
+            oldest=await self._dashboard.pending_phrases(PHRASES_SHOWN),
+        )
 
     async def deal_search(
         self, *, telegram_id: int, api_keys: int, bot_usage: ModelUsage | None

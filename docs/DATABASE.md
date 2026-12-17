@@ -335,7 +335,7 @@ a number at the end.
 | `status` | VARCHAR(16) | NOT NULL, CHECK in (`PENDING`, `APPROVED`, `REJECTED`) (`ck_thank_you_phrases_phrase_status`) |
 | `suggested_by` | UUID | NOT NULL, FK → `users.id` ON DELETE CASCADE. Index `ix_thank_you_phrases_suggested_by`. |
 | `created_at` | DATETIME (UTC) | NOT NULL |
-| `decided_at` | DATETIME (UTC) | NULL exactly while pending: CHECK `(status = 'PENDING') = (decided_at IS NULL)` (`ck_thank_you_phrases_decided_unless_pending`) |
+| `decided_at` | DATETIME (UTC) | NULL exactly while pending: CHECK `(status = 'PENDING') = (decided_at IS NULL)` (`ck_thank_you_phrases_decided_unless_pending`). A decision is saved with `UPDATE ... WHERE status = 'PENDING'`, so of two at once (a double tap, or Telegram and the dashboard) only the first counts. |
 
 ## 3. Relationships
 

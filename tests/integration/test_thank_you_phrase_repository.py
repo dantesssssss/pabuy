@@ -34,7 +34,7 @@ async def test_a_phrase_is_saved_once_whatever_came_of_it(session_factory: Sessi
         merci = ThankYouPhrase.suggest(text="Merci !", by=anna.id, now=NOW)
         assert await phrases.add(merci)
         merci.reject(NOW + timedelta(hours=1))
-        await phrases.update(merci)
+        assert await phrases.decide(merci)
 
         again = ThankYouPhrase.suggest(text="MERCI", by=boris.id, now=NOW)
         assert not await phrases.add(again)  # the same, and rejected: not saved again
@@ -63,7 +63,7 @@ async def test_approved_phrases_come_in_approval_order_and_pending_ones_are_coun
         merci.approve(NOW + timedelta(hours=1))
         gracias.approve(NOW + timedelta(hours=2))
         for phrase in (merci, gracias):
-            await phrases.update(phrase)
+            assert await phrases.decide(phrase)
 
     async with session_factory() as session:
         phrases = SqlAlchemyThankYouPhraseRepository(session)
@@ -82,3 +82,24 @@ async def test_a_phrase_is_decided_exactly_when_it_is_not_pending(
         broken = replace(phrase, decided_at=NOW)
         with pytest.raises(IntegrityError):
             await SqlAlchemyThankYouPhraseRepository(session).add(broken)
+
+
+async def test_of_two_decisions_at_once_only_the_first_is_saved(
+    session_factory: SessionFactory,
+) -> None:
+    """A double tap: both read the phrase while it was pending."""
+    async with session_factory() as session, session.begin():
+        anna, _ = await two_users(session)
+        merci = ThankYouPhrase.suggest(text="Merci", by=anna.id, now=NOW)
+        await SqlAlchemyThankYouPhraseRepository(session).add(merci)
+    approved, rejected = replace(merci), replace(merci)
+    approved.approve(NOW + timedelta(minutes=1))
+    rejected.reject(NOW + timedelta(minutes=2))
+
+    async with session_factory() as session, session.begin():
+        phrases = SqlAlchemyThankYouPhraseRepository(session)
+        assert await phrases.decide(approved)
+        assert not await phrases.decide(rejected)
+
+    async with session_factory() as session:
+        assert await SqlAlchemyThankYouPhraseRepository(session).get(merci.id) == approved

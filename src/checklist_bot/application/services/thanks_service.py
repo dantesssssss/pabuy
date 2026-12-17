@@ -34,6 +34,7 @@ from checklist_bot.domain.entities.thanks import thanks_message
 from checklist_bot.domain.exceptions import (
     InvalidPhraseError,
     MemberNotFoundError,
+    PhraseAlreadyDecidedError,
     PhraseNotFoundError,
     SuggestionsOffError,
     ThanksOutOfDateError,
@@ -174,7 +175,8 @@ class ThanksService:
             phrase.approve(self._clock())
         else:
             phrase.reject(self._clock())
-        await self._phrases.update(phrase)
+        if not await self._phrases.decide(phrase):
+            raise PhraseAlreadyDecidedError
         await self._uow.commit()
         return PhraseDecision(
             phrase=phrase,

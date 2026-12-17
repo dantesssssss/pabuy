@@ -5,20 +5,35 @@ import logging
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
+from uuid import UUID
 
+import pytest
+from aiogram import Bot
+from aiogram.methods import SendMessage
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from bot_harness import RecordingSession
 from checklist_bot.application.read_models import ModelUsage
-from checklist_bot.domain.entities import Checklist, DealRun, ListItem, ListMember, User
-from checklist_bot.domain.enums import ListType
+from checklist_bot.domain.entities import (
+    Checklist,
+    DealRun,
+    ListItem,
+    ListMember,
+    ThankYouPhrase,
+    User,
+)
+from checklist_bot.domain.enums import ListType, PhraseStatus
 from checklist_bot.infrastructure.persistence.repositories.checklist_repository import (
     SqlAlchemyChecklistRepository,
     SqlAlchemyItemRepository,
 )
 from checklist_bot.infrastructure.persistence.repositories.deal_repository import (
     SqlAlchemyDealRepository,
+)
+from checklist_bot.infrastructure.persistence.repositories.thank_you_phrase_repository import (
+    SqlAlchemyThankYouPhraseRepository,
 )
 from checklist_bot.infrastructure.persistence.repositories.user_repository import (
     SqlAlchemyUserRepository,
@@ -53,11 +68,13 @@ def process(**changes: Any) -> BotProcess:
 
 
 def client(
-    session_factory: SessionFactory, bot: BotProcess | None = None
+    session_factory: SessionFactory,
+    bot: BotProcess | None = None,
+    telegram: RecordingSession | None = None,
 ) -> TestClient[web.Request, web.Application]:
     app = create_dashboard_app(
         session_factory=session_factory,
-        bot_token=TOKEN,
+        bot=Bot(TOKEN, session=telegram or RecordingSession()),
         admin_telegram_id=ADMIN,
         process=bot or process(),
         clock=lambda: NOW,
@@ -243,3 +260,159 @@ async def test_the_admin_sees_deal_search_and_gemini_use_by_key_number(
         "Hebe",
     ]
     assert deals["muted_items"] == 0
+
+
+async def suggested(session_factory: SessionFactory, text: str = "Gracias amigo") -> UUID:
+    """Zofia (Telegram ID 7) suggested ``text``; it waits for the admin."""
+    async with session_factory() as session, session.begin():
+        zofia = User.register(telegram_id=7, first_name="Zofia", username=None, now=NOW)
+        await SqlAlchemyUserRepository(session).add(zofia)
+        phrase = ThankYouPhrase.suggest(text=text, by=zofia.id, now=NOW - timedelta(hours=5))
+        await SqlAlchemyThankYouPhraseRepository(session).add(phrase)
+    return phrase.id
+
+
+async def status_of(session_factory: SessionFactory, phrase_id: UUID) -> PhraseStatus:
+    async with session_factory() as session:
+        phrase = await SqlAlchemyThankYouPhraseRepository(session).get(phrase_id)
+    assert phrase is not None
+    return phrase.status
+
+
+def sent(telegram: RecordingSession) -> list[tuple[int | str | None, str]]:
+    return [
+        (method.chat_id, method.text)
+        for method in telegram.requests
+        if isinstance(method, SendMessage)
+    ]
+
+
+async def test_the_admin_sees_the_phrases_waiting_but_not_who_suggested_them(
+    session_factory: SessionFactory,
+) -> None:
+    phrase_id = await suggested(session_factory, "Gracias amigo")
+
+    async with client(session_factory) as http:
+        response = await http.get("/api/overview", headers=signed_in(ADMIN))
+        text = await response.text()
+
+    assert json.loads(text)["phrases"] == {
+        "waiting": 1,
+        "oldest": [
+            {
+                "id": str(phrase_id),
+                "text": "Gracias amigo",
+                "suggested_at": (NOW - timedelta(hours=5)).isoformat(),
+            }
+        ],
+    }
+    assert "Zofia" not in text
+
+
+@pytest.mark.parametrize(
+    ("approve", "status", "told"),
+    [
+        (True, PhraseStatus.APPROVED, "💛 Your thank-you «Gracias amigo» was added"),
+        (False, PhraseStatus.REJECTED, "Your thank-you «Gracias amigo» was not added."),
+    ],
+)
+async def test_the_admin_decides_on_a_phrase_and_its_suggester_is_told(
+    session_factory: SessionFactory,
+    tmp_path: Path,
+    approve: bool,
+    status: PhraseStatus,
+    told: str,
+) -> None:
+    phrase_id = await suggested(session_factory)
+    telegram = RecordingSession(database=str(tmp_path / "test.db"))
+
+    async with client(session_factory, telegram=telegram) as http:
+        response = await http.post(
+            f"/api/phrases/{phrase_id}", json={"approve": approve}, headers=signed_in(ADMIN)
+        )
+        body = await response.json()
+
+    assert response.status == 200
+    assert body == {"status": status.value, "waiting": 0}
+    assert await status_of(session_factory, phrase_id) is status
+    [(chat, text)] = sent(telegram)
+    assert chat == 7
+    assert text.startswith(told)
+    assert telegram.calls_while_write_locked == []
+
+
+async def test_a_phrase_decided_before_is_not_decided_again(
+    session_factory: SessionFactory,
+) -> None:
+    """In Telegram, or with a second tap here: the suggester hears once."""
+    phrase_id = await suggested(session_factory)
+    telegram = RecordingSession()
+
+    async with client(session_factory, telegram=telegram) as http:
+        first = await http.post(
+            f"/api/phrases/{phrase_id}", json={"approve": True}, headers=signed_in(ADMIN)
+        )
+        again = await http.post(
+            f"/api/phrases/{phrase_id}", json={"approve": False}, headers=signed_in(ADMIN)
+        )
+        body = await again.json()
+
+    assert (first.status, again.status) == (200, 409)
+    assert body == {"error": "This suggestion was already added."}
+    assert await status_of(session_factory, phrase_id) is PhraseStatus.APPROVED
+    assert len(sent(telegram)) == 1
+
+
+async def test_only_the_admin_decides_on_phrases(session_factory: SessionFactory) -> None:
+    phrase_id = await suggested(session_factory)
+    telegram = RecordingSession()
+    unsigned = signed_init_data("654321:OTHER-bot", user_id=ADMIN, opened=NOW)
+
+    async with client(session_factory, telegram=telegram) as http:
+        url = f"/api/phrases/{phrase_id}"
+        nobody = await http.post(url, json={"approve": True})
+        forged = await http.post(
+            url, json={"approve": True}, headers={"Authorization": f"tma {unsigned}"}
+        )
+        zofia = await http.post(url, json={"approve": True}, headers=signed_in(7))
+
+    assert (nobody.status, forged.status, zofia.status) == (401, 401, 403)
+    assert await status_of(session_factory, phrase_id) is PhraseStatus.PENDING
+    assert sent(telegram) == []
+
+
+@pytest.mark.parametrize(
+    ("path", "body", "status"),
+    [
+        ("/api/phrases/not-a-uuid", {"approve": True}, 404),
+        (f"/api/phrases/{UUID(int=1)}", {"approve": True}, 404),
+        (None, {"approve": "yes"}, 400),
+        (None, {}, 400),
+        (None, [True], 400),
+        (None, "approve", 400),
+    ],
+)
+async def test_a_decision_the_dashboard_cannot_read_changes_nothing(
+    session_factory: SessionFactory, path: str | None, body: object, status: int
+) -> None:
+    phrase_id = await suggested(session_factory)
+
+    async with client(session_factory) as http:
+        response = await http.post(
+            path or f"/api/phrases/{phrase_id}", json=body, headers=signed_in(ADMIN)
+        )
+
+    assert response.status == status
+    assert await status_of(session_factory, phrase_id) is PhraseStatus.PENDING
+
+
+async def test_a_body_that_is_not_json_is_refused(session_factory: SessionFactory) -> None:
+    phrase_id = await suggested(session_factory)
+
+    async with client(session_factory) as http:
+        response = await http.post(
+            f"/api/phrases/{phrase_id}", data="approve=1", headers=signed_in(ADMIN)
+        )
+
+    assert response.status == 400
+    assert await status_of(session_factory, phrase_id) is PhraseStatus.PENDING

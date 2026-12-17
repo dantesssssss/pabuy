@@ -193,8 +193,11 @@ class FakeThankYouPhraseRepository:
         phrase = self.phrases.get(phrase_id)
         return None if phrase is None else replace(phrase)
 
-    async def update(self, phrase: ThankYouPhrase) -> None:
+    async def decide(self, phrase: ThankYouPhrase) -> bool:
+        if self.phrases[phrase.id].status is not PhraseStatus.PENDING:
+            return False
         self.phrases[phrase.id] = replace(phrase)
+        return True
 
     async def approved_texts(self) -> list[str]:
         approved = [p for p in self.phrases.values() if p.status is PhraseStatus.APPROVED]

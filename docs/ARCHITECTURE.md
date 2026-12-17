@@ -42,7 +42,8 @@ src/checklist_bot/
 │   │   ├── health.py        health page on 127.0.0.1 for the server's monitoring
 │   │   └── active_list.py   the list plain text adds to (FSM data)
 │   └── web/             the admin dashboard, a Telegram Mini App served on 127.0.0.1
-│       ├── dashboard.py     aiohttp app: the page, /api/overview; session per request
+│       ├── dashboard.py     aiohttp app: the page, /api/overview, /api/phrases/{id};
+│       │                    session per request
 │       ├── auth.py          who opened it: init data Telegram signed with the bot's token
 │       ├── problems.py      RecentProblems: the last warnings and errors, in memory
 │       └── static/          index.html, dashboard.js, dashboard.css
@@ -231,7 +232,10 @@ The project uses no DI framework. Dependencies are passed in three ways:
    own.
 
 The admin dashboard is not driven by updates: `web/dashboard.py` opens a session per
-request and builds `DashboardService` itself, as `DatabaseMiddleware` does per update.
+request and builds `DashboardService` itself, as `DatabaseMiddleware` does per update. To
+decide on a thank-you phrase it also builds `UserService` and `ThanksService`, gets the
+admin as a `User` the way `UserMiddleware` does (`ensure_registered`, from the signed init
+data), and tells the suggester through the bot it was given, after the commit.
 `main.py` gives it the session factory, the bot token, the admin and what it reports about
 the process (`BotProcess`: start time, `PollingHealth`, `RecentProblems`, the deployed
 version).
@@ -288,7 +292,7 @@ there is no need for a container. A service that no update uses, such as
 | The bot serves a health page, `/health` on 127.0.0.1 at `HEALTH_PORT`, that answers 200 while Telegram answers its long polls; an aiogram request middleware (`HeardFromTelegram`) notes each answered `getUpdates`. | Azure's Application Health extension shows the VM as unhealthy unless a page on it answers. "Telegram answered a poll in the last two minutes" also catches what systemd cannot: a bot that runs but cannot reach Telegram, or whose token was revoked. Only on 127.0.0.1, so no port opens. A port that cannot be used is logged and the bot runs without the page. |
 | The admin dashboard is a Telegram Mini App, signed in with the init data Telegram signs with the bot's token (`Authorization: tma …` on every request, at most an hour old), for `ALERT_CHAT_ID` only. No cookies, sessions or passwords; opening it in a plain browser is not supported. | It opens on the phone and on a laptop (Telegram Desktop, web.telegram.org) from a button in the bot. Telegram already knows who the admin is, so there is no login to build, leak or brute-force, and no ambient credential another site could make a browser send. The hour limits what a copied header is worth. |
 | The bot process serves the dashboard on 127.0.0.1 (`DASHBOARD_PORT`) with aiohttp, already a dependency; Caddy on the VM gives it an https:// address with a free certificate, on a free Azure DNS name. The page is static; `/api/overview` returns JSON. | Telegram opens Mini Apps over HTTPS only. A separate app would need its own memory on a 1 GB VM that has run out of it before; the bot already has the database, the polling health and its own logs. The address is the server's, so it lives in the server's env file, never in the repository. |
-| The dashboard shows counts only: no list names, item titles or people's names, and log lines cut short. "Active" users come from `users.last_seen_at`, saved at most hourly per user. | Lists are other people's; the admin needs to know how the bot is used, not what is on it. Saving "last seen" on every tap would cost a write per update; an hour is precise enough for "today" and "this week". |
+| The dashboard shows counts only: no list names, item titles or people's names, and log lines cut short. The one exception is the thank-you phrases waiting for the admin, without who suggested them, which the admin also decides on there (`POST /api/phrases/{id}`, through `ThanksService.decide`). "Active" users come from `users.last_seen_at`, saved at most hourly per user. | Lists are other people's; the admin needs to know how the bot is used, not what is on it. Saving "last seen" on every tap would cost a write per update; an hour is precise enough for "today" and "this week". |
 | The deals job saves what each run did in `deal_runs` (kept 30 days), with Gemini's answered requests per API key number; the bot counts its own in memory (`GeminiUsage`). The dashboard adds them up for Google's quota day (midnight Pacific time). | The job is a separate process, and the dashboard is served by the bot: a table is how the job tells it. An API key alone cannot read how much of its quota is used, so the bot counts its own requests. Keys are shown by their place in `GEMINI_API_KEY`, never the key or part of it. The bot's count starts again when it restarts, which the dashboard says. |
 
 ## 7. Deviations from the originally proposed structure

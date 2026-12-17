@@ -3,8 +3,9 @@
 A web server in front (Caddy on the server, docs/DEPLOYMENT.md §3) gives it the https://
 address Telegram requires. The page holds no data: it asks ``/api/overview``, sending the
 init data Telegram signed (``auth.py``), and only the admin gets an answer. It shows counts,
-deal search and Gemini use, and the bot's health, never anything people wrote. One database
-session per request, as ``DatabaseMiddleware`` opens one per update; it only reads.
+deal search and Gemini use, and the bot's health, never what people wrote in lists, besides
+the thank-you phrases waiting for the admin, which ``POST /api/phrases/{id}`` decides on.
+One database session per request, as ``DatabaseMiddleware`` opens one per update.
 """
 
 import asyncio
@@ -17,19 +18,38 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+from uuid import UUID
 
+from aiogram import Bot
 from aiohttp import web
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from checklist_bot.application.read_models import DealSearchView, ModelUsage
+from checklist_bot.application.read_models import DealSearchView, ModelUsage, PhraseQueue
 from checklist_bot.application.services.dashboard_service import DashboardService
-from checklist_bot.domain.exceptions import NotAdminError
+from checklist_bot.application.services.thanks_service import ThanksService
+from checklist_bot.application.services.user_service import UserService
+from checklist_bot.domain.exceptions import (
+    NotAdminError,
+    PhraseAlreadyDecidedError,
+    PhraseNotFoundError,
+)
+from checklist_bot.infrastructure.persistence.repositories.checklist_repository import (
+    SqlAlchemyChecklistRepository,
+)
 from checklist_bot.infrastructure.persistence.repositories.dashboard_repository import (
     SqlAlchemyDashboardRepository,
 )
+from checklist_bot.infrastructure.persistence.repositories.thank_you_phrase_repository import (
+    SqlAlchemyThankYouPhraseRepository,
+)
+from checklist_bot.infrastructure.persistence.repositories.user_repository import (
+    SqlAlchemyUserRepository,
+)
+from checklist_bot.infrastructure.persistence.unit_of_work import SqlAlchemyUnitOfWork
 from checklist_bot.presentation.telegram.health import PollingHealth
-from checklist_bot.presentation.telegram.texts import STORE_NAMES
-from checklist_bot.presentation.web.auth import signed_in_telegram_id
+from checklist_bot.presentation.telegram.messaging import notify
+from checklist_bot.presentation.telegram.texts import STORE_NAMES, decided_text
+from checklist_bot.presentation.web.auth import signed_in_user
 from checklist_bot.presentation.web.problems import RecentProblems
 
 DASHBOARD_HOST = "127.0.0.1"
@@ -41,6 +61,7 @@ CONTENT_SECURITY_POLICY = (
     "connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'"
 )
 SIGN_IN_AGAIN = "Close the dashboard and open it again from the bot."
+CHOOSE = "Choose ✅ Add or ❌ Reject."
 
 type Clock = Callable[[], datetime]
 
@@ -89,18 +110,21 @@ class BotProcess:
 def create_dashboard_app(
     *,
     session_factory: async_sessionmaker[AsyncSession],
-    bot_token: str,
+    bot: Bot,
     admin_telegram_id: int,
     process: BotProcess,
     clock: Clock = lambda: datetime.now(UTC),
 ) -> web.Application:
+    """``bot`` tells suggesters what the admin decided; its token checks the sign-in."""
+    bot_token = bot.token
+
     async def overview(request: web.Request) -> web.Response:
-        now = clock()
-        telegram_id = signed_in_telegram_id(
-            request.headers.get("Authorization"), bot_token=bot_token, now=now
+        signed_in = signed_in_user(
+            request.headers.get("Authorization"), bot_token=bot_token, now=clock()
         )
-        if telegram_id is None:
+        if signed_in is None:
             return _error(401, SIGN_IN_AGAIN)
+        telegram_id = signed_in.id
         async with session_factory() as session:
             service = DashboardService(
                 SqlAlchemyDashboardRepository(session),
@@ -114,21 +138,74 @@ def create_dashboard_app(
                     api_keys=process.gemini_keys,
                     bot_usage=process.gemini_usage(),
                 )
+                phrases = await service.phrase_queue(telegram_id=telegram_id)
             except NotAdminError as error:
                 return _error(403, str(error))
         return web.json_response(
             {
                 "usage": dataclasses.asdict(usage),
                 "deals": _deal_search(deals),
+                "phrases": _phrase_queue(phrases),
                 "health": await _health(process),
             },
             dumps=_dumps,
+        )
+
+    async def decide_phrase(request: web.Request) -> web.Response:
+        """``{"approve": true}`` adds the suggested phrase, ``false`` rejects it; the
+        suggester is told, as when the admin decides in Telegram."""
+        signed_in = signed_in_user(
+            request.headers.get("Authorization"), bot_token=bot_token, now=clock()
+        )
+        if signed_in is None:
+            return _error(401, SIGN_IN_AGAIN)
+        async with session_factory() as session:
+            try:
+                DashboardService(
+                    SqlAlchemyDashboardRepository(session), admin_telegram_id=admin_telegram_id
+                ).require_admin(signed_in.id)
+            except NotAdminError as error:
+                return _error(403, str(error))
+            try:
+                phrase_id = UUID(request.match_info["phrase_id"])
+            except ValueError:
+                return _error(404, PhraseNotFoundError.default_message)
+            approve = await _approve(request)
+            if approve is None:
+                return _error(400, CHOOSE)
+            users = SqlAlchemyUserRepository(session)
+            uow = SqlAlchemyUnitOfWork(session)
+            # As UserMiddleware does for every update: the admin, as Telegram signed them.
+            actor = await UserService(users, uow, clock).ensure_registered(
+                telegram_id=signed_in.id,
+                first_name=signed_in.first_name,
+                username=signed_in.username,
+            )
+            thanks = ThanksService(
+                SqlAlchemyChecklistRepository(session),
+                users,
+                SqlAlchemyThankYouPhraseRepository(session),
+                uow,
+                admin_telegram_id=admin_telegram_id,
+                clock=clock,
+            )
+            try:
+                decision = await thanks.decide(actor=actor, phrase_id=phrase_id, approve=approve)
+            except PhraseNotFoundError as error:
+                return _error(404, str(error))
+            except PhraseAlreadyDecidedError as error:
+                return _error(409, str(error))
+        # Committed and the session closed: Telegram is never called inside a transaction.
+        await notify(bot, [decision.suggester], decided_text(decision.phrase))
+        return web.json_response(
+            {"status": decision.phrase.status.value, "waiting": decision.pending}
         )
 
     app = web.Application(middlewares=[_security_headers])
     for route, name in FILES.items():
         app.router.add_get(route, _file(STATIC / name))
     app.router.add_get("/api/overview", overview)
+    app.router.add_post("/api/phrases/{phrase_id}", decide_phrase)
     return app
 
 
@@ -145,6 +222,26 @@ async def start_dashboard(app: web.Application, port: int) -> web.AppRunner:
         await runner.cleanup()
         raise
     return runner
+
+
+async def _approve(request: web.Request) -> bool | None:
+    """The body's ``approve``: True or False, or None if it is not one of them."""
+    try:
+        body = await request.json()
+    except ValueError:
+        return None
+    approve = body.get("approve") if isinstance(body, dict) else None
+    return approve if isinstance(approve, bool) else None
+
+
+def _phrase_queue(queue: PhraseQueue) -> dict[str, Any]:
+    return {
+        "waiting": queue.waiting,
+        "oldest": [
+            {"id": str(phrase.id), "text": phrase.text, "suggested_at": phrase.created_at}
+            for phrase in queue.oldest
+        ],
+    }
 
 
 def _deal_search(view: DealSearchView) -> dict[str, Any]:

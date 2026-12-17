@@ -1,5 +1,5 @@
 // The admin dashboard. All text goes in with textContent: nothing from the server is ever
-// read as HTML.
+// read as HTML, and suggested thank-you phrases are text people wrote.
 "use strict";
 
 const telegram = window.Telegram && window.Telegram.WebApp;
@@ -7,6 +7,8 @@ const statusLine = document.getElementById("status");
 const cards = document.getElementById("cards");
 const refreshButton = document.getElementById("refresh");
 const REFRESH_EVERY_MS = 60_000;
+// Decisions on thank-you phrases being sent: the phrase list is not rebuilt meanwhile.
+let decisionsInFlight = 0;
 
 function element(tag, className, text) {
   const made = document.createElement(tag);
@@ -160,6 +162,95 @@ function renderGemini(deals, health) {
   );
 }
 
+function waitingText(count) {
+  return count === 0 ? "None waiting." : `${plural(count, "suggestion", "suggestions")} waiting.`;
+}
+
+function renderPhrases(phrases) {
+  const box = document.getElementById("phrases");
+  const count = element("p", "note", waitingText(phrases.waiting));
+  const parts = [count];
+  if (phrases.oldest.length) {
+    const list = element("ol");
+    phrases.oldest.forEach((phrase) => list.append(phraseItem(phrase, count)));
+    parts.push(list);
+  }
+  if (phrases.waiting > phrases.oldest.length) {
+    parts.push(element("p", "note", `The oldest ${phrases.oldest.length} are shown; tap Refresh for the next.`));
+  }
+  box.replaceChildren(...parts);
+}
+
+function phraseItem(phrase, count) {
+  const item = element("li");
+  const add = element("button", "", "✅ Add");
+  const reject = element("button", "secondary", "❌ Reject");
+  const outcome = element("div", "phrase-buttons");
+  add.type = "button";
+  reject.type = "button";
+  outcome.append(add, reject);
+  add.addEventListener("click", () => decide(phrase, true, outcome, count));
+  reject.addEventListener("click", () => decide(phrase, false, outcome, count));
+  item.append(
+    element("div", "problem-meta", `Suggested ${ago(phrase.suggested_at)}`),
+    element("div", "phrase-text", `«${phrase.text}»`),
+    outcome,
+  );
+  return item;
+}
+
+async function decide(phrase, approve, outcome, count) {
+  decisionsInFlight += 1;
+  try {
+    await sendDecision(phrase, approve, outcome, count);
+  } finally {
+    decisionsInFlight -= 1;
+  }
+}
+
+async function sendDecision(phrase, approve, outcome, count) {
+  const buttons = outcome.querySelectorAll("button");
+  buttons.forEach((button) => {
+    button.disabled = true;
+  });
+  let response;
+  try {
+    response = await fetch(`api/phrases/${encodeURIComponent(phrase.id)}`, {
+      method: "POST",
+      headers: {
+        Authorization: `tma ${telegram.initData}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ approve }),
+      cache: "no-store",
+    });
+  } catch {
+    showStatus("Could not reach the bot. Is it running?", true);
+    buttons.forEach((button) => {
+      button.disabled = false;
+    });
+    return;
+  }
+  const body = await response.json().catch(() => ({}));
+  if (response.ok) {
+    const added = body.status === "APPROVED";
+    outcome.replaceChildren(
+      element("span", added ? "ok" : "note", added ? "✅ Added" : "❌ Rejected"),
+    );
+    count.textContent = waitingText(body.waiting);
+    return;
+  }
+  if (response.status === 404 || response.status === 409) {
+    // Decided in Telegram meanwhile, or gone: nothing left to decide here.
+    outcome.replaceChildren(element("span", "bad", body.error || "This suggestion was already decided."));
+    return;
+  }
+  showStatus(body.error || `The bot answered with an error (${response.status}).`, true);
+  buttons.forEach((button) => {
+    button.disabled = false;
+  });
+}
+
 function row(list, label, value, className) {
   list.append(element("dt", "", label), element("dd", className || "", value));
 }
@@ -203,7 +294,9 @@ function renderHealth(health) {
   );
 }
 
-async function load() {
+// The timer's refreshes leave the phrase list as it is: rebuilt, its rows would move up
+// under the admin's finger as decided phrases drop out. Refresh rebuilds it.
+async function load({ phrases = true } = {}) {
   if (!telegram || !telegram.initData) {
     showStatus("Open the dashboard from the bot in Telegram.", true);
     return;
@@ -227,6 +320,7 @@ async function load() {
       return;
     }
     renderUsage(body.usage);
+    if (phrases && decisionsInFlight === 0) renderPhrases(body.phrases);
     renderDeals(body.deals);
     renderGemini(body.deals, body.health);
     renderHealth(body.health);
@@ -243,8 +337,8 @@ if (telegram) {
   telegram.ready();
   telegram.expand();
 }
-refreshButton.addEventListener("click", load);
+refreshButton.addEventListener("click", () => load());
 setInterval(() => {
-  if (document.visibilityState === "visible") load();
+  if (document.visibilityState === "visible") load({ phrases: false });
 }, REFRESH_EVERY_MS);
 load();

@@ -2,7 +2,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from checklist_bot.presentation.web.auth import signed_in_telegram_id
+from checklist_bot.presentation.web.auth import signed_in_user
 from telegram_init_data import signed_init_data
 
 TOKEN = "123456:TEST-token"
@@ -16,7 +16,10 @@ def header(init_data: str) -> str:
 def test_init_data_telegram_signed_for_this_bot_names_who_opened_the_dashboard() -> None:
     init_data = signed_init_data(TOKEN, user_id=42, opened=NOW - timedelta(minutes=5))
 
-    assert signed_in_telegram_id(header(init_data), bot_token=TOKEN, now=NOW) == 42
+    user = signed_in_user(header(init_data), bot_token=TOKEN, now=NOW)
+
+    assert user is not None
+    assert (user.id, user.first_name, user.username) == (42, "Anna", None)
 
 
 @pytest.mark.parametrize(
@@ -49,4 +52,4 @@ def test_init_data_telegram_signed_for_this_bot_names_who_opened_the_dashboard()
     ],
 )
 def test_anything_else_signs_no_one_in(authorization: str | None) -> None:
-    assert signed_in_telegram_id(authorization, bot_token=TOKEN, now=NOW) is None
+    assert signed_in_user(authorization, bot_token=TOKEN, now=NOW) is None
