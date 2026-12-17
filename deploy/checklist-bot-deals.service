@@ -24,6 +24,9 @@ StateDirectoryMode=0700
 ExecStart=/opt/checklist-bot/.venv/bin/checklist-bot deals
 # The first run reads every current leaflet, a few hundred requests on Gemini's free tier.
 TimeoutStartSec=3h
+# The bot and this job use about 190 MB each, most of it aiogram. Should the VM run out of
+# memory, the kernel kills this job rather than the bot: the next morning's run reads on.
+OOMScoreAdjust=500
 
 # Sandbox: like the bot, it needs outgoing connections and its state directory, nothing else.
 NoNewPrivileges=yes

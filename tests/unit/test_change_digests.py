@@ -13,7 +13,13 @@ from aiogram.exceptions import (
     TelegramNetworkError,
     TelegramRetryAfter,
 )
-from aiogram.methods import EditMessageReplyMarkup, EditMessageText, SendMessage, TelegramMethod
+from aiogram.methods import (
+    DeleteMessage,
+    EditMessageReplyMarkup,
+    EditMessageText,
+    SendMessage,
+    TelegramMethod,
+)
 from aiogram.methods.base import TelegramType
 from aiogram.types import InlineKeyboardMarkup
 from sqlalchemy.ext.asyncio import async_sessionmaker
@@ -171,9 +177,27 @@ async def test_only_the_change_set_back_is_dropped(w: World) -> None:
     assert ":\n➕ added Bread\n☑ ticked off Bread\n☑ ticked off Milk\n\n" in digest
 
 
-@pytest.mark.parametrize("gone_out", [True, False])
-async def test_a_tick_set_back_after_the_undo_window_is_reported(w: World, gone_out: bool) -> None:
+async def test_a_tick_set_back_after_it_went_out_is_taken_out_of_the_message(w: World) -> None:
     milk = w.item("Milk")
+    w.report(w.anna, "➕ added Eggs")
+    w.set_done(w.anna, milk, True)
+    await w.delivered()
+    assert buttons(w, w.boris) == ["🙏 Thank you", "✍️ Write to Anna"]
+
+    w.time.now += 60  # a minute later, while the message is still edited
+    w.set_done(w.anna, milk, False)
+    await w.delivered()
+
+    assert w.chat(w.boris) == [digest_text(w.groceries, w.anna, ["➕ added Eggs"])]
+    assert w.calls() == ["SendMessage", "EditMessageText"]
+    assert buttons(w, w.boris) == []  # nothing ticked off is left to thank for
+
+
+@pytest.mark.parametrize("gone_out", [True, False])
+async def test_a_message_whose_every_change_was_set_back_is_deleted(
+    w: World, gone_out: bool
+) -> None:
+    milk, bread = w.item("Milk"), w.item("Bread")
     w.set_done(w.anna, milk, True)
     if gone_out:
         await w.delivered()
@@ -182,15 +206,25 @@ async def test_a_tick_set_back_after_the_undo_window_is_reported(w: World, gone_
     w.set_done(w.anna, milk, False)
     await w.delivered()
 
-    [digest] = w.chat(w.boris)
-    assert "☑ ticked off Milk\n☐ unticked Milk" in digest
+    assert w.chat(w.boris) == []
+    assert w.calls() == (["SendMessage", "DeleteMessage"] if gone_out else [])
+    if gone_out:
+        [deleted] = [call for call in w.session.requests if isinstance(call, DeleteMessage)]
+        assert deleted.chat_id == w.boris.telegram_id
+
+    w.set_done(w.anna, bread, True)  # the next change sends a new message
+    await w.delivered()
+    assert w.chat(w.boris) == [digest_text(w.groceries, w.anna, ["☑ ticked off Bread"])]
 
 
+@pytest.mark.parametrize("gone_out", [True, False])
 async def test_only_the_author_takes_a_tick_back_and_only_before_anyone_else_changes_it(
-    w: World,
+    w: World, gone_out: bool
 ) -> None:
     milk = w.item("Milk")
     w.set_done(w.anna, milk, True)
+    if gone_out:
+        await w.delivered()
     w.set_done(w.carol, milk, False)  # Carol's own change, which takes nothing back
     w.set_done(w.dave, milk, True)
     w.set_done(w.anna, milk, False)  # unticks Dave's tick: a change, not a take-back
@@ -561,7 +595,7 @@ async def test_a_message_replacing_a_deleted_one_has_buttons_for_its_own_lines(w
     assert buttons(w, w.boris) == []  # its only line ticks nothing off
 
 
-class ThanksDuringAnEdit(RecordingSession):
+class DuringAnEdit(RecordingSession):
     """Runs ``during_edit`` once, while the next edit of a message is on its way: what it
     does reaches Telegram before that edit."""
 
@@ -584,7 +618,7 @@ class ThanksDuringAnEdit(RecordingSession):
 async def test_buttons_put_back_by_an_edit_on_its_way_during_a_thank_you_are_taken_away(
     w: World,
 ) -> None:
-    w.session = ThanksDuringAnEdit()
+    w.session = DuringAnEdit()
     w.bot = Bot("123456:TEST", session=w.session)
     w.set_done(w.anna, w.item("Milk"), True)
     await w.delivered()
@@ -651,3 +685,66 @@ def test_one_line_fits_a_message_however_long_and_many_the_titles(w: World) -> N
     assert line.count("…") == 5  # five titles shown, each cut short
     assert line.endswith(" and 3 more")
     assert len(digest_text(w.groceries, w.anna, [line])) <= MAX_MESSAGE_LENGTH
+
+
+async def test_a_tick_set_back_while_an_edit_shows_it_is_taken_out_by_the_next_edit(
+    w: World,
+) -> None:
+    w.session = DuringAnEdit()
+    w.bot = Bot("123456:TEST", session=w.session)
+    milk = w.item("Milk")
+    w.report(w.anna, "➕ added Eggs")
+    await w.delivered()
+    w.session.during_edit = lambda: w.set_done(w.anna, milk, False)
+
+    w.set_done(w.anna, milk, True)  # its edit is on its way when Anna unticks it
+    await w.delivered()
+
+    assert w.calls() == ["SendMessage", "EditMessageText", "EditMessageText"]
+    assert w.chat(w.boris) == [digest_text(w.groceries, w.anna, ["➕ added Eggs"])]
+
+
+async def test_a_tick_set_back_just_as_its_full_message_was_last_edited_is_taken_out(
+    w: World,
+) -> None:
+    w.session = DuringAnEdit()
+    w.bot = Bot("123456:TEST", session=w.session)
+    milk = w.item("Milk")
+    for n in range(MAX_DIGEST_LINES - 2):
+        w.report(w.anna, f"line {n}")
+    await w.delivered()
+
+    # Anna unticks Milk right after the last edit of its message, before that delivery is
+    # quite over: her tap was already waiting to be handled.
+    def untick_next() -> None:
+        asyncio.get_running_loop().call_soon(w.set_done, w.anna, milk, False)
+
+    w.session.during_edit = untick_next
+
+    w.set_done(w.anna, milk, True)
+    w.report(w.anna, "line 29")  # the message is full
+    w.report(w.anna, "➕ added Bread")  # in a new one
+    await w.delivered()
+
+    full, new = w.chat(w.boris)
+    assert "line 29" in full
+    assert "Milk" not in full + new
+
+
+async def test_a_rename_does_not_make_a_tick_taken_back_overflow_its_message(w: World) -> None:
+    milk = w.item("Milk")
+    tick = "☑ ticked off Milk"
+    filler = "x" * (MAX_MESSAGE_LENGTH - len(digest_text(w.groceries, w.anna, ["", tick])) - 5)
+    renamed = dataclasses.replace(w.groceries, name="N" * MAX_LIST_NAME_LENGTH)
+    assert len(digest_text(renamed, w.anna, [filler])) > MAX_MESSAGE_LENGTH
+    w.report(w.anna, filler)
+    w.set_done(w.anna, milk, True)
+    await w.delivered()
+
+    assert milk.set_completed(False, by=w.anna.id, at=START)
+    change = ListChange(checklist=renamed, notify=[w.boris])  # someone renamed it meanwhile
+    w.digests.report_completion(w.bot, change, w.anna, milk)
+    await w.delivered()
+
+    [digest] = w.chat(w.boris)
+    assert digest == digest_text(w.groceries, w.anna, [filler])  # under the name it had

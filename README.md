@@ -110,7 +110,8 @@ In a private chat with the bot:
   changed ("✏️ @anna changed 🛒 Groceries: ☑ ticked off Milk …"). While that person keeps
   going, the same message is updated instead of sending new ones, so a shopping trip makes
   one notification. Each change goes out after 2 seconds, so ticking the wrong item and
-  unticking it right away tells no one.
+  unticking it right away tells no one. Unticking it later takes the tick out of that
+  message again, and a message left with nothing to say is deleted.
 - A change message that reports a tick has **🙏 Thank you**: it shows a thank-you in a
   random language, exactly as the other person will get it. Send it, roll **🎲 Another
   language**, or **✍️ Write** a message of your own. Add phrases to
@@ -162,7 +163,7 @@ uv run alembic upgrade head      # apply migrations
 | Lists and items (create, add, tick, remove, view, delete) | Done           |
 | Sharing: invitations, joining, members, leaving, renaming | Done           |
 | Change notices for the other members of a shared list    | Done            |
-| A tick undone within 2 seconds is not reported to the others | Done        |
+| A tick undone within 2 seconds is not reported to the others; undone later, it is taken out of the message | Done |
 | Thanking whoever ticked items off, in a random language or one's own words | Done |
 | Thank-you phrases suggested by users, approved by the admin from `/settings` | Done |
 | Editing other members' open list messages in place       | Not planned yet |
