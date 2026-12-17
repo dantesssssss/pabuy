@@ -1,0 +1,201 @@
+"""The admin dashboard: a Telegram Mini App the bot serves on 127.0.0.1.
+
+A web server in front (Caddy on the server, docs/DEPLOYMENT.md §3) gives it the https://
+address Telegram requires. The page holds no data: it asks ``/api/overview``, sending the
+init data Telegram signed (``auth.py``), and only the admin gets an answer. It shows counts
+and the bot's health, never anything people wrote. One database session per request, as
+``DatabaseMiddleware`` opens one per update; it only reads.
+"""
+
+import asyncio
+import dataclasses
+import json
+import resource
+import sys
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+from aiohttp import web
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from checklist_bot.application.services.dashboard_service import DashboardService
+from checklist_bot.domain.exceptions import NotAdminError
+from checklist_bot.infrastructure.persistence.repositories.dashboard_repository import (
+    SqlAlchemyDashboardRepository,
+)
+from checklist_bot.presentation.telegram.health import PollingHealth
+from checklist_bot.presentation.web.auth import signed_in_telegram_id
+from checklist_bot.presentation.web.problems import RecentProblems
+
+DASHBOARD_HOST = "127.0.0.1"
+STATIC = Path(__file__).with_name("static")
+FILES = {"/": "index.html", "/dashboard.js": "dashboard.js", "/dashboard.css": "dashboard.css"}
+# Scripts from this server and Telegram's telegram-web-app.js only; no inline code.
+CONTENT_SECURITY_POLICY = (
+    "default-src 'none'; script-src 'self' https://telegram.org; style-src 'self'; "
+    "connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'"
+)
+SIGN_IN_AGAIN = "Close the dashboard and open it again from the bot."
+
+type Clock = Callable[[], datetime]
+
+
+@dataclass(frozen=True, slots=True)
+class Deployed:
+    """The version running, as ``deploy/update.sh`` wrote it in the ``DEPLOYED`` file."""
+
+    commit: str
+    subject: str
+    deployed_at: datetime | None
+
+
+def read_deployed(path: Path) -> Deployed | None:
+    """``<commit>\\t<deployed at, ISO 8601>\\t<subject>``; None without the file (a computer
+    the bot was not deployed to). Blocking: call it in a thread."""
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError:
+        return None
+    commit, _, rest = text.strip().partition("\t")
+    when, _, subject = rest.partition("\t")
+    if not commit:
+        return None
+    try:
+        deployed_at: datetime | None = datetime.fromisoformat(when)
+    except ValueError:
+        deployed_at = None
+    return Deployed(commit=commit[:12], subject=subject[:200], deployed_at=deployed_at)
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class BotProcess:
+    """What the dashboard tells about the running bot, beyond the database."""
+
+    started_at: datetime
+    polling: PollingHealth
+    problems: RecentProblems
+    deployed: Deployed | None
+    database_file: Path | None
+
+
+def create_dashboard_app(
+    *,
+    session_factory: async_sessionmaker[AsyncSession],
+    bot_token: str,
+    admin_telegram_id: int,
+    process: BotProcess,
+    clock: Clock = lambda: datetime.now(UTC),
+) -> web.Application:
+    async def overview(request: web.Request) -> web.Response:
+        now = clock()
+        telegram_id = signed_in_telegram_id(
+            request.headers.get("Authorization"), bot_token=bot_token, now=now
+        )
+        if telegram_id is None:
+            return _error(401, SIGN_IN_AGAIN)
+        async with session_factory() as session:
+            service = DashboardService(
+                SqlAlchemyDashboardRepository(session),
+                admin_telegram_id=admin_telegram_id,
+                clock=clock,
+            )
+            try:
+                usage = await service.usage(telegram_id=telegram_id)
+            except NotAdminError as error:
+                return _error(403, str(error))
+        return web.json_response(
+            {"usage": dataclasses.asdict(usage), "health": await _health(process)},
+            dumps=_dumps,
+        )
+
+    app = web.Application(middlewares=[_security_headers])
+    for route, name in FILES.items():
+        app.router.add_get(route, _file(STATIC / name))
+    app.router.add_get("/api/overview", overview)
+    return app
+
+
+async def start_dashboard(app: web.Application, port: int) -> web.AppRunner:
+    """Serve ``app`` on 127.0.0.1 at ``port``; clean the returned runner up to stop.
+
+    Raises ``OSError`` when the port cannot be used.
+    """
+    runner = web.AppRunner(app, access_log=None)
+    await runner.setup()
+    try:
+        await web.TCPSite(runner, DASHBOARD_HOST, port).start()
+    except BaseException:
+        await runner.cleanup()
+        raise
+    return runner
+
+
+async def _health(process: BotProcess) -> dict[str, Any]:
+    deployed = process.deployed
+    return {
+        "telegram": process.polling.healthy,
+        "started_at": process.started_at,
+        "version": None if deployed is None else dataclasses.asdict(deployed),
+        "memory_peak_mb": _peak_memory_mb(),
+        "database_mb": None
+        if process.database_file is None
+        else await asyncio.to_thread(_size_mb, process.database_file),
+        "problems": [dataclasses.asdict(problem) for problem in process.problems.recent()],
+    }
+
+
+def _peak_memory_mb() -> float:
+    peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    # Kilobytes on Linux, bytes on macOS.
+    return round(peak / (2**20 if sys.platform == "darwin" else 2**10), 1)
+
+
+def _size_mb(database: Path) -> float | None:
+    """The database file with its write-ahead log; None if it cannot be read."""
+    total = 0
+    for path in (database, database.with_name(f"{database.name}-wal")):
+        try:
+            total += path.stat().st_size
+        except FileNotFoundError:
+            continue
+        except OSError:
+            return None
+    return round(total / 2**20, 1)
+
+
+def _file(path: Path) -> Callable[[web.Request], Awaitable[web.StreamResponse]]:
+    async def serve(request: web.Request) -> web.StreamResponse:
+        return web.FileResponse(path)
+
+    return serve
+
+
+def _error(status: int, message: str) -> web.Response:
+    return web.json_response({"error": message}, status=status)
+
+
+def _dumps(value: Any) -> str:
+    return json.dumps(value, default=_json_default)
+
+
+def _json_default(value: object) -> str:
+    if isinstance(value, datetime):
+        return value.isoformat()
+    msg = f"{type(value).__name__} is not JSON"
+    raise TypeError(msg)
+
+
+@web.middleware
+async def _security_headers(
+    request: web.Request, handler: Callable[[web.Request], Awaitable[web.StreamResponse]]
+) -> web.StreamResponse:
+    response = await handler(request)
+    response.headers["Content-Security-Policy"] = CONTENT_SECURITY_POLICY
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    # Nothing to keep: the data changes, and a new deploy's page must load at once.
+    response.headers["Cache-Control"] = "no-store"
+    return response

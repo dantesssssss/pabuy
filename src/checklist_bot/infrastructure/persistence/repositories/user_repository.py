@@ -34,6 +34,7 @@ class SqlAlchemyUserRepository:
                 first_name=user.first_name,
                 username=user.username,
                 created_at=user.created_at,
+                last_seen_at=user.last_seen_at,
             )
         )
         # Flush now so constraint violations surface here rather than at commit.
@@ -43,6 +44,7 @@ class SqlAlchemyUserRepository:
         model = await self._session.get_one(UserModel, user.id)
         model.first_name = user.first_name
         model.username = user.username
+        model.last_seen_at = user.last_seen_at
         await self._session.flush()
 
 
@@ -53,4 +55,5 @@ def _to_entity(model: UserModel) -> User:
         first_name=model.first_name,
         username=model.username,
         created_at=model.created_at,
+        last_seen_at=model.last_seen_at,
     )

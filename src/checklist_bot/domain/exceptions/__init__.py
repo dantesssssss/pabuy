@@ -81,6 +81,10 @@ class TooManySuggestionsError(DomainError):
     default_message = "You have too many suggestions waiting."
 
 
+class NotAdminError(DomainError):
+    default_message = "This is for the bot's admin only."
+
+
 class SuggestionsOffError(DomainError):
     default_message = "Suggesting thank-yous is not available on this bot."
 
@@ -123,6 +127,7 @@ __all__ = [
     "ListFullError",
     "ListNotFoundError",
     "MemberNotFoundError",
+    "NotAdminError",
     "PermissionDeniedError",
     "PhraseAlreadyDecidedError",
     "PhraseNotFoundError",

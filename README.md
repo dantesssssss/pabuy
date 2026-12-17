@@ -60,6 +60,8 @@ Then edit `.env`:
 | `GEMINI_MIN_INTERVAL_SECONDS` | no | `4`                           | Spacing between Gemini requests, for the free tier's per-minute limit |
 | `ALERT_CHAT_ID` | no      | empty                                    | Your Telegram ID: you approve the thank-you phrases users suggest, and on a server the alerts go to you. Empty: nobody can suggest phrases. |
 | `HEALTH_PORT`  | no       | empty (8080 on a server)                 | Port of a health page on 127.0.0.1, `/health`: 200 while the bot hears from Telegram, for a server's monitoring (Azure's VM health state). Empty: no health page. |
+| `DASHBOARD_PORT` | no     | empty (8081 on a server)                 | Port of the admin dashboard on 127.0.0.1, behind an HTTPS web server. |
+| `DASHBOARD_URL` | no      | empty                                    | The dashboard's `https://` address, a site's root such as `https://admin.example.com/`, which that web server gives it (`docs/DEPLOYMENT.md` §3). With both and `ALERT_CHAT_ID`, the admin opens it in Telegram. Empty: no dashboard. |
 
 Environment variables override `.env`. Run commands from the project root, because both
 `.env` and the default SQLite path are resolved relative to the current directory.
@@ -124,6 +126,8 @@ In a private chat with the bot:
 - `/settings` → **💛 Suggest a thank-you**: the admin (`ALERT_CHAT_ID`) gets it with
   **✅ Add** and **❌ Reject**, and added phrases join the random pick. The admin's
   `/settings` also lists the suggestions waiting.
+- The admin's `/settings` (and menu button) open **📊 Dashboard**, a Telegram Mini App with
+  usage totals and the bot's health, on the phone or in Telegram on a laptop. Counts only.
 
 Both people must have started the bot. Opening the invitation link takes care of that.
 
@@ -181,6 +185,8 @@ uv run alembic upgrade head      # apply migrations
 | Deal search: shopping lists watch stores; deals shown on items and a Deals screen | Done |
 | Deal search: a message to members, at noon, when new leaflets bring deals for their items | Done |
 | Deal search: members mute deal messages about single items | Done |
+| Admin dashboard in Telegram: usage totals and the bot's health | Done |
+| Admin dashboard: deal search runs and Gemini use; deciding on suggested phrases | Planned |
 
 ## Documentation
 

@@ -3,7 +3,7 @@
 from uuid import UUID
 
 from aiogram.filters.callback_data import CallbackData
-from aiogram.types import InlineKeyboardMarkup
+from aiogram.types import InlineKeyboardMarkup, WebAppInfo
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 
 from checklist_bot.application.read_models import SettingsView
@@ -24,8 +24,14 @@ class DecidePhrase(CallbackData, prefix="pr"):
     approve: bool
 
 
-def settings_keyboard(view: SettingsView) -> InlineKeyboardMarkup | None:
+def settings_keyboard(
+    view: SettingsView, dashboard_url: str | None = None
+) -> InlineKeyboardMarkup | None:
+    """``dashboard_url``: the admin dashboard's, when it is on; only the admin gets it."""
     builder = InlineKeyboardBuilder()
+    dashboard = dashboard_url is not None and view.for_admin
+    if dashboard_url is not None and view.for_admin:
+        builder.button(text="📊 Dashboard", web_app=WebAppInfo(url=dashboard_url))
     if view.can_suggest:
         builder.button(text="💛 Suggest a thank-you", callback_data=SuggestPhrase())
     if view.pending:
@@ -33,7 +39,7 @@ def settings_keyboard(view: SettingsView) -> InlineKeyboardMarkup | None:
             text=f"📋 Review suggestions ({view.pending})", callback_data=ReviewPhrases()
         )
     builder.adjust(1)
-    return builder.as_markup() if view.can_suggest or view.pending else None
+    return builder.as_markup() if dashboard or view.can_suggest or view.pending else None
 
 
 def suggestion_keyboard(phrase_id: UUID) -> InlineKeyboardMarkup:

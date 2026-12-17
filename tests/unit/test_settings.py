@@ -4,6 +4,7 @@ import pytest
 from pydantic import ValidationError
 
 from checklist_bot.config import DatabaseSettings, Environment, Settings
+from checklist_bot.config.settings import DashboardSettings
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 ENV_EXAMPLE = PROJECT_ROOT / ".env.example"
@@ -19,6 +20,8 @@ SETTINGS_ENV_VARS = (
     "GEMINI_MIN_INTERVAL_SECONDS",
     "ALERT_CHAT_ID",
     "HEALTH_PORT",
+    "DASHBOARD_PORT",
+    "DASHBOARD_URL",
 )
 FAKE_TOKEN = "123456:test-token"
 
@@ -182,6 +185,54 @@ def test_the_server_has_a_health_page_on_the_port_azure_asks() -> None:
 
     assert "Environment=HEALTH_PORT=8080" in unit
     assert Settings(_env_file=SERVER_ENV_EXAMPLE).health_port == 8080
+
+
+def test_the_dashboard_is_on_only_with_its_port_address_and_an_admin(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("BOT_TOKEN", FAKE_TOKEN)
+    monkeypatch.setenv("DASHBOARD_PORT", "8081")
+    monkeypatch.setenv("DASHBOARD_URL", "https://admin.example.com/")
+    assert Settings(_env_file=None).dashboard is None  # no admin
+
+    monkeypatch.setenv("ALERT_CHAT_ID", "42")
+    assert Settings(_env_file=None).dashboard == DashboardSettings(
+        8081, "https://admin.example.com/", 42
+    )
+
+    monkeypatch.setenv("DASHBOARD_URL", "")
+    assert Settings(_env_file=None).dashboard is None
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "http://admin.example.com/",
+        "admin.example.com",
+        "https://",
+        "https://user:pw@admin.example.com/",
+        "https://admin.example.com/?token=1",
+        "https://admin.example.com/#x",
+        "https://admin.example.com/a b",
+        "https://admin.example.com/dashboard",  # the page is served at the root only
+    ],
+)
+def test_a_dashboard_address_that_is_not_a_plain_https_page_is_rejected(
+    monkeypatch: pytest.MonkeyPatch, value: str
+) -> None:
+    monkeypatch.setenv("BOT_TOKEN", FAKE_TOKEN)
+    monkeypatch.setenv("DASHBOARD_URL", value)
+
+    with pytest.raises(ValidationError, match="dashboard_url"):
+        Settings(_env_file=None)
+
+
+def test_the_server_serves_the_dashboard_on_the_port_caddy_forwards_to() -> None:
+    unit = SERVICE_UNIT.read_text(encoding="utf-8").splitlines()
+
+    assert "Environment=DASHBOARD_PORT=8081" in unit
+    assert Settings(_env_file=SERVER_ENV_EXAMPLE).dashboard_port == 8081
+    assert Settings(_env_file=SERVER_ENV_EXAMPLE).dashboard_url is None  # server-only
 
 
 def test_unknown_log_level_is_rejected(monkeypatch: pytest.MonkeyPatch) -> None:

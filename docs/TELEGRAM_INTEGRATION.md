@@ -58,14 +58,15 @@ outer middlewares → router filters → inner middlewares → handler
   | `members.py` | The members screen: remove a member, leave a list. |
   | `deals.py` | Deal search: the stores screen, the Deals screen of a shopping list, and its 🔔 Deal messages switches. Included even without a Gemini key, to refuse buttons left from before. |
   | `thanks.py` | The thanks buttons under change messages: a thank-you shown, sent, or a message of one's own (§7). |
-  | `settings.py` | `/settings`; suggesting a thank-you phrase; the admin's ✅ Add / ❌ Reject and review screen. |
+  | `settings.py` | `/settings`; suggesting a thank-you phrase; the admin's ✅ Add / ❌ Reject and review screen, and their 📊 Dashboard button (§10). |
   | `items.py` | Item buttons, and **any other plain text**, which adds items. Must stay last. |
 
 - **Filters:** `CommandStart()`, `Command("lists")`, `F.text`, FSM states, and
   `SomeCallback.filter()` for buttons.
 - **Command menu:** on startup the dispatcher calls `set_my_commands` with `/lists`,
   `/newlist` and `/settings`, scoped to private chats, so Telegram suggests them next to the
-  message field.
+  message field. With the admin dashboard on, the admin's own chat gets a **Dashboard** menu
+  button instead of the command list (§10); with it off, the command list again.
 - **Middlewares** (implemented): `DatabaseMiddleware` opens a session per update and
   provides the services, which commit before the handler replies. `UserMiddleware` runs for
   messages and callback queries only; it registers the sender and provides `current_user`
@@ -495,3 +496,27 @@ escaped.
 - Use a separate bot (a separate @BotFather token) for development and production, so
   polling sessions never conflict.
 - Both test accounts must press **Start** on the development bot before testing sharing.
+
+## 10. The admin dashboard (Mini App)
+
+The admin (`ALERT_CHAT_ID`) opens the dashboard with **📊 Dashboard** in `/settings` (an
+inline button with `web_app`) or the menu button next to their message field
+(`set_chat_menu_button` for their chat alone, set at startup; best effort, as they may
+never have started the bot). Telegram opens `DASHBOARD_URL` in its in-app browser, on the
+phone, in Telegram Desktop and on web.telegram.org.
+
+- **The page** (`presentation/web/static/`) is static and holds no data. Telegram's
+  `telegram-web-app.js` gives it `Telegram.WebApp.initData`, and its theme colours, which the
+  page uses for light and dark mode.
+- **Sign-in.** Every API request carries `Authorization: tma <initData>`. The bot checks the
+  signature with its own token (`aiogram.utils.web_app.safe_parse_webapp_init_data`), that
+  it was opened at most an hour ago, and that the user is the admin: 401 otherwise ("Close
+  the dashboard and open it again from the bot"), 403 for anyone else. No cookies.
+- **`GET /api/overview`** returns the usage totals and the bot's health as JSON. Counts only:
+  nothing people wrote is sent.
+- Every response has a Content-Security-Policy that allows scripts from the bot and
+  `telegram.org` only, and `Cache-Control: no-store`. The page fills itself with
+  `textContent`, never HTML.
+- **Locally**, Telegram opens only https:// addresses, so a development bot's dashboard is
+  not reachable from Telegram without a public address. The tests sign init data as
+  Telegram does (`tests/telegram_init_data.py`) and drive the app over HTTP.

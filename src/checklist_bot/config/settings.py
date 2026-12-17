@@ -4,9 +4,11 @@ Environment variables take precedence over ``.env``. The ``.env`` path is relati
 current working directory, so run the bot and Alembic from the project root.
 """
 
+from dataclasses import dataclass
 from enum import StrEnum
 from functools import lru_cache
 from typing import Annotated, Literal
+from urllib.parse import urlsplit
 
 from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
@@ -17,6 +19,15 @@ type LogLevel = Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"]
 class Environment(StrEnum):
     DEVELOPMENT = "development"
     PRODUCTION = "production"
+
+
+@dataclass(frozen=True, slots=True)
+class DashboardSettings:
+    """The admin dashboard, when it is on: where it is served, and the admin it is for."""
+
+    port: int
+    url: str
+    admin_telegram_id: int
 
 
 class DatabaseSettings(BaseSettings):
@@ -55,6 +66,11 @@ class Settings(DatabaseSettings):
     # Application Health extension). None: no health page. A port the bot may not use (below
     # 1024, or taken) is logged at startup and the bot runs without the page.
     health_port: int | None = Field(default=None, ge=1, le=65535)
+    # The admin dashboard, a Telegram Mini App the bot serves on 127.0.0.1 at DASHBOARD_PORT,
+    # behind a web server that gives it DASHBOARD_URL over HTTPS (docs/DEPLOYMENT.md). On
+    # only with both and an admin. The URL is the server's own address: never in the repo.
+    dashboard_port: int | None = Field(default=None, ge=1, le=65535)
+    dashboard_url: str | None = None
 
     @field_validator("bot_token")
     @classmethod
@@ -76,12 +92,46 @@ class Settings(DatabaseSettings):
             return tuple(dict.fromkeys(key.strip() for key in value.split(",") if key.strip()))
         return value
 
-    @field_validator("admin_telegram_id", "health_port", mode="before")
+    @field_validator(
+        "admin_telegram_id", "health_port", "dashboard_port", "dashboard_url", mode="before"
+    )
     @classmethod
     def _blank_is_none(cls, value: object) -> object:
-        """``ALERT_CHAT_ID=`` in an env file means no admin, as it means no alerts, and
-        ``HEALTH_PORT=`` no health page."""
+        """``ALERT_CHAT_ID=`` in an env file means no admin, as it means no alerts,
+        ``HEALTH_PORT=`` no health page and ``DASHBOARD_URL=`` no dashboard."""
         return None if isinstance(value, str) and not value.strip() else value
+
+    @field_validator("dashboard_url")
+    @classmethod
+    def _https_page(cls, value: str | None) -> str | None:
+        """Telegram opens Mini Apps over HTTPS only. The site's root, which is where the bot
+        serves the page; no user, query or fragment, nothing that could carry a secret."""
+        if value is None:
+            return None
+        value = value.strip()
+        parts = urlsplit(value)
+        if (
+            parts.scheme != "https"
+            or not parts.hostname
+            or parts.username is not None
+            or parts.path not in ("", "/")
+            or parts.query
+            or parts.fragment
+            or any(c.isspace() for c in value)
+        ):
+            msg = "must be the https:// address of a site's root, e.g. https://admin.example.com/"
+            raise ValueError(msg)
+        return value
+
+    @property
+    def dashboard(self) -> DashboardSettings | None:
+        """The dashboard's settings; None (off) unless the port, the URL and the admin are
+        all set."""
+        if self.dashboard_port and self.dashboard_url and self.admin_telegram_id:
+            return DashboardSettings(
+                self.dashboard_port, self.dashboard_url, self.admin_telegram_id
+            )
+        return None
 
     @field_validator("gemini_model", mode="before")
     @classmethod

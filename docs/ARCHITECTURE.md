@@ -11,40 +11,46 @@ src/checklist_bot/
 ├── main.py              composition root: builds everything and starts polling, or runs
 │                        the daily leaflet import (`checklist-bot deals`)
 ├── config/              typed settings (pydantic-settings)
-├── presentation/        Telegram adapter (aiogram)
-│   └── telegram/
-│       ├── bot.py           Bot factory
-│       ├── dispatcher.py    Dispatcher factory; registers middlewares and routers
-│       ├── handlers/        routers: parse input → call service → render
-│       │   ├── errors.py        DomainError → alert or reply; anything else → logged
-│       │   ├── invitations.py   /start <token>, invite, join, decline
-│       │   ├── start.py         /start greeting
-│       │   ├── lists.py         /lists, /newlist, open, rename, clear done, delete
-│       │   ├── members.py       members screen, remove a member, leave
-│       │   ├── deals.py         deal search: stores screen, Deals screen
-│       │   ├── thanks.py        thanking whoever ticked items off
-│       │   ├── settings.py      /settings, suggesting thank-you phrases, the admin's review
-│       │   └── items.py         add (plain text), tick/untick, remove
-│       ├── keyboards/
-│       │   ├── checklists.py    CallbackData factories and list keyboards
-│       │   ├── members.py       members and invitation keyboards
-│       │   ├── deals.py         stores and Deals screen keyboards
-│       │   ├── thanks.py        thanks buttons on change messages and thank-yous shown
-│       │   └── settings.py      settings, suggestion and review keyboards
-│       ├── middlewares/
-│       │   ├── database.py      session per update; builds services
-│       │   ├── user.py          registers the sender; provides current_user
-│       │   └── pending_input.py any button abandons a half-finished /newlist or rename
-│       ├── texts.py         message text, with user input escaped
-│       ├── messaging.py     edit_or_send; notify (best-effort notices to other members)
-│       ├── digests.py       ChangeDigests: one edited message per member, list and author
-│       ├── deal_notices.py  new-deal messages, sent by the daily job
-│       ├── health.py        health page on 127.0.0.1 for the server's monitoring
-│       └── active_list.py   the list plain text adds to (FSM data)
+├── presentation/        Telegram adapter (aiogram) and the admin dashboard
+│   ├── telegram/
+│   │   ├── bot.py           Bot factory
+│   │   ├── dispatcher.py    Dispatcher factory; registers middlewares and routers
+│   │   ├── handlers/        routers: parse input → call service → render
+│   │   │   ├── errors.py        DomainError → alert or reply; anything else → logged
+│   │   │   ├── invitations.py   /start <token>, invite, join, decline
+│   │   │   ├── start.py         /start greeting
+│   │   │   ├── lists.py         /lists, /newlist, open, rename, clear done, delete
+│   │   │   ├── members.py       members screen, remove a member, leave
+│   │   │   ├── deals.py         deal search: stores screen, Deals screen
+│   │   │   ├── thanks.py        thanking whoever ticked items off
+│   │   │   ├── settings.py      /settings, suggesting thank-you phrases, the admin's review
+│   │   │   └── items.py         add (plain text), tick/untick, remove
+│   │   ├── keyboards/
+│   │   │   ├── checklists.py    CallbackData factories and list keyboards
+│   │   │   ├── members.py       members and invitation keyboards
+│   │   │   ├── deals.py         stores and Deals screen keyboards
+│   │   │   ├── thanks.py        thanks buttons on change messages and thank-yous shown
+│   │   │   └── settings.py      settings, suggestion and review keyboards
+│   │   ├── middlewares/
+│   │   │   ├── database.py      session per update; builds services
+│   │   │   ├── user.py          registers the sender; provides current_user
+│   │   │   └── pending_input.py any button abandons a half-finished /newlist or rename
+│   │   ├── texts.py         message text, with user input escaped
+│   │   ├── messaging.py     edit_or_send; notify (best-effort notices to other members)
+│   │   ├── digests.py       ChangeDigests: one edited message per member, list and author
+│   │   ├── deal_notices.py  new-deal messages, sent by the daily job
+│   │   ├── health.py        health page on 127.0.0.1 for the server's monitoring
+│   │   └── active_list.py   the list plain text adds to (FSM data)
+│   └── web/             the admin dashboard, a Telegram Mini App served on 127.0.0.1
+│       ├── dashboard.py     aiohttp app: the page, /api/overview; session per request
+│       ├── auth.py          who opened it: init data Telegram signed with the bot's token
+│       ├── problems.py      RecentProblems: the last warnings and errors, in memory
+│       └── static/          index.html, dashboard.js, dashboard.css
 ├── application/         use cases
 │   ├── interfaces/
 │   │   ├── clock.py         Clock type + utc_now
-│   │   ├── repositories.py  repository Protocols (User, Checklist, Item, Invitation, Deal)
+│   │   ├── repositories.py  repository Protocols (User, Checklist, Item, Invitation, Deal,
+│   │   │                    Dashboard)
 │   │   ├── deals.py         LeafletSource, OfferExtractor, ItemMatcher and their errors
 │   │   └── unit_of_work.py  UnitOfWork Protocol (commit)
 │   ├── read_models.py   ChecklistView, MembersView, ListChange, ...: what screens show
@@ -57,6 +63,7 @@ src/checklist_bot/
 │       ├── leaflet_import_service.py  LeafletImportService: the daily leaflet import
 │       ├── deal_service.py        DealService: a list's stores, matching items with
 │       │                          offers, new-deal messages
+│       ├── dashboard_service.py   DashboardService: totals for the admin's dashboard
 │       └── access.py              membership checks and the list cap, shared by services
 ├── domain/              business concepts and rules, framework-free
 │   ├── entities/            User, Checklist, ListMember, ListItem, Invitation, Leaflet, Offer,
@@ -73,7 +80,7 @@ src/checklist_bot/
         ├── database.py      async engine and session factory
         ├── unit_of_work.py  SqlAlchemyUnitOfWork
         ├── models/          Base, UtcDateTime type, and a model per table
-        ├── repositories/    SqlAlchemy{User,Checklist,Item,Invitation,Deal}Repository
+        ├── repositories/    SqlAlchemy{User,Checklist,Item,Invitation,Deal,Dashboard}Repository
         └── migrations/      Alembic environment and revisions
 ```
 
@@ -82,7 +89,7 @@ src/checklist_bot/
 | **Domain** | Entities, value types and enums; invariants such as "a completed item records who completed it and when" and "only owners manage members". Raises `DomainError` subclasses. | Standard library | aiogram, SQLAlchemy, Alembic, pydantic-settings, any other project layer |
 | **Application** | One service method per use case: loads entities through repository protocols, asks the domain to perform the change, persists it. Defines the protocols it needs in `interfaces/`. | Domain | aiogram, SQLAlchemy, infrastructure, presentation |
 | **Infrastructure** | SQLAlchemy models, repositories mapping models ↔ entities, the engine, migrations. | Domain, application (to implement its protocols), config | aiogram, presentation |
-| **Presentation** | aiogram routers, filters, keyboards, message text, middlewares. Translates Telegram updates into service calls and results into messages. | Application, domain (enums, exceptions); middlewares and `dispatcher.py` may also import infrastructure for wiring | In `handlers/`: SQLAlchemy, infrastructure |
+| **Presentation** | aiogram routers, filters, keyboards, message text, middlewares; the admin dashboard's web app (`web/`). Translates Telegram updates and dashboard requests into service calls and results into messages and JSON. | Application, domain (enums, exceptions); middlewares, `dispatcher.py` and `web/dashboard.py` may also import infrastructure for wiring | In `handlers/`: SQLAlchemy, infrastructure |
 | **Composition root** (`main.py`) | Loads settings, creates the engine, bot and dispatcher (with a Gemini item matcher when a key is set), starts polling, disposes resources. For `checklist-bot deals` it builds the leaflet import and the list matching instead, runs them once, and then sends the new-deal messages through a bot of its own. | Everything | n/a |
 
 `tests/unit/test_architecture.py` checks the "must not import" column statically on every
@@ -221,6 +228,12 @@ The project uses no DI framework. Dependencies are passed in three ways:
    to edit. It belongs to the dispatcher, not the module, so every test harness gets its
    own.
 
+The admin dashboard is not driven by updates: `web/dashboard.py` opens a session per
+request and builds `DashboardService` itself, as `DatabaseMiddleware` does per update.
+`main.py` gives it the session factory, the bot token, the admin and what it reports about
+the process (`BotProcess`: start time, `PollingHealth`, `RecentProblems`, the deployed
+version).
+
 When a new service is added, `DatabaseMiddleware` constructs it next to `UserService`. If
 that list grows long, move the construction into a small `build_services(session)` function;
 there is no need for a container. A service that no update uses, such as
@@ -271,6 +284,9 @@ there is no need for a container. A service that no update uses, such as
 | Each user may have lists matched from the bot 20 times a day (`MatchBudget`, in memory); past that the Deals screen shows the deals found before. The morning job has no limit. | Every match spends the server's free-tier quota, which the morning import needs too, and anyone can start the bot. A count in memory is enough: a restart only grants one more day's allowance. |
 | New-deal messages are sent by the daily job's noon run (`deal_notices_due`: a run before noon sends none and leaves its news untold), after matching, with a `Bot` of its own; what is new comes from when each offer was saved (`offers.imported_at`) and up to when each list's members were told about each of its stores (`list_deal_stores.notified_at`), which moves up to the time of the match the news came from, never back, so a list changed since its morning match is still told at noon. | The job is what brings new offers, once a day, so the bot process needs no timer. Timestamps, rather than "offers imported in this run", keep offers that a run saved but could not match (Gemini's quota ran out) for a later run's message instead of losing them, and choosing a store does not announce the offers already there. Per store, so choosing another store does not count the others' untold news as told. |
 | The bot serves a health page, `/health` on 127.0.0.1 at `HEALTH_PORT`, that answers 200 while Telegram answers its long polls; an aiogram request middleware (`HeardFromTelegram`) notes each answered `getUpdates`. | Azure's Application Health extension shows the VM as unhealthy unless a page on it answers. "Telegram answered a poll in the last two minutes" also catches what systemd cannot: a bot that runs but cannot reach Telegram, or whose token was revoked. Only on 127.0.0.1, so no port opens. A port that cannot be used is logged and the bot runs without the page. |
+| The admin dashboard is a Telegram Mini App, signed in with the init data Telegram signs with the bot's token (`Authorization: tma …` on every request, at most an hour old), for `ALERT_CHAT_ID` only. No cookies, sessions or passwords; opening it in a plain browser is not supported. | It opens on the phone and on a laptop (Telegram Desktop, web.telegram.org) from a button in the bot. Telegram already knows who the admin is, so there is no login to build, leak or brute-force, and no ambient credential another site could make a browser send. The hour limits what a copied header is worth. |
+| The bot process serves the dashboard on 127.0.0.1 (`DASHBOARD_PORT`) with aiohttp, already a dependency; Caddy on the VM gives it an https:// address with a free certificate, on a free Azure DNS name. The page is static; `/api/overview` returns JSON. | Telegram opens Mini Apps over HTTPS only. A separate app would need its own memory on a 1 GB VM that has run out of it before; the bot already has the database, the polling health and its own logs. The address is the server's, so it lives in the server's env file, never in the repository. |
+| The dashboard shows counts only: no list names, item titles or people's names, and log lines cut short. "Active" users come from `users.last_seen_at`, saved at most hourly per user. | Lists are other people's; the admin needs to know how the bot is used, not what is on it. Saving "last seen" on every tap would cost a write per update; an hour is precise enough for "today" and "this week". |
 
 ## 7. Deviations from the originally proposed structure
 

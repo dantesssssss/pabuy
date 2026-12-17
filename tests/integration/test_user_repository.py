@@ -52,11 +52,13 @@ async def test_update_persists_profile_changes(session_factory: SessionFactory) 
         user = await repository.get_by_telegram_id(TELEGRAM_ID)
         assert user is not None
         user.update_profile(first_name="Anna K", username=None)
+        user.seen(NOW + timedelta(hours=3))
         await repository.update(user)
 
     loaded = await load(session_factory, TELEGRAM_ID)
     assert loaded is not None
     assert (loaded.first_name, loaded.username) == ("Anna K", None)
+    assert loaded.last_seen_at == NOW + timedelta(hours=3)
 
 
 async def test_telegram_id_is_unique(session_factory: SessionFactory) -> None:

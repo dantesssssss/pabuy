@@ -66,6 +66,11 @@ main() {
         "$uv" sync --frozen --no-dev --no-editable --compile-bytecode \
         --reinstall-package checklist-bot
 
+    # What is running, for the admin dashboard: commit, deploy time (UTC) and subject,
+    # separated by tabs (presentation/web/dashboard.py, read_deployed). Git-ignored.
+    printf '%s\t%s\t%s\n' "$(git rev-parse --short HEAD)" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+        "$(git log -1 --format=%s)" >DEPLOYED
+
     # Every unit in deploy/, so a unit added later is installed without editing this line.
     sudo install -m 644 deploy/*.service deploy/*.timer /etc/systemd/system/
     # The deploy job runs as this user, whose name only the server knows.
