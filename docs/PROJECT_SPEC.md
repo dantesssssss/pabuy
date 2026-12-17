@@ -169,7 +169,10 @@ decorations are left out, even when they are in the same leaflet.
     suggested before (even rejected) is refused; case, accents and emoji don't count. A
     user may have 3 suggestions waiting.
   - The admin gets each suggestion with **✅ Add** and **❌ Reject**. Their `/settings`
-    shows **📋 Review suggestions (N)**, oldest first, in case a message was missed.
+    shows **📋 Review suggestions (N)**, oldest first, in case a message was missed, and
+    the admin dashboard (FR-27) lists them with the same buttons. A suggestion is decided
+    once: a second decision (a double tap, or Telegram and the dashboard) is told it was
+    already decided.
   - The suggester is told the outcome. Added phrases join the random pick for 🙏 Thank you.
   - The admin's own suggestions are added at once. Only the admin can decide, checked on
     every tap. Without `ALERT_CHAT_ID`, suggesting is off and `/settings` has nothing to
@@ -178,7 +181,7 @@ decorations are left out, even when they are in the same leaflet.
 ### 3.6 Administration
 
 - **FR-27** The admin can see how the bot is doing on their phone and laptop, without the
-  server. **Implemented** (stages 1 and 2 of 3): a Telegram Mini App, opened with **📊 Dashboard**
+  server. **Implemented**: a Telegram Mini App, opened with **📊 Dashboard**
   in the admin's `/settings` or the menu button next to their message field, in Telegram on
   the phone, Telegram Desktop or web.telegram.org.
   - **Usage:** users (joined this week, active today and this week), lists (shopping,
@@ -194,10 +197,13 @@ decorations are left out, even when they are in the same leaflet.
     count starts again when it restarts.
   - **Health:** whether Telegram answers, running since, the version deployed and when,
     the bot's peak memory, the database's size, and the last 20 warnings and errors.
-  - Counts only: never a list's name, an item or a person's name.
+  - **Thank-you phrases:** how many suggestions wait, and the 20 oldest with how long
+    they have waited, each with **✅ Add** and **❌ Reject** (FR-26). The suggester is told,
+    as when the admin decides in Telegram. Who suggested a phrase is not shown.
+  - Counts only, besides those suggestions: never a list's name, an item or a person's
+    name.
   - Only the admin: Telegram signs who opened it, checked on every request. Needs
     `DASHBOARD_URL` and `DASHBOARD_PORT` on the server (`docs/DEPLOYMENT.md` §3).
-  - Coming: deciding on suggested thank-you phrases.
 
 ## 4. Use cases
 
@@ -216,7 +222,7 @@ decorations are left out, even when they are in the same leaflet.
 | UC-11 | Manage members | Owner | **👥 Members**, then **❌ Remove** and confirm. The removed member is told. Editors see **🚪 Leave list** instead. **Implemented.** |
 | UC-12 | Find deals | Member | On a shopping list, **🏷 Find deals**, then ticks stores. Items on offer get a 🏷 with the price; **🏷 Deals** lists the offers. **Implemented.** |
 | UC-13 | Hear of new deals | Member | The day's new leaflets have offers for open items: at noon every member gets "🏷 New deals for 🛒 Groceries" and can tap **🏷 Show deals**, or **🔕 Mute items** to stop hearing about some of them. **Implemented.** |
-| UC-14 | See how the bot is doing | Admin | **📊 Dashboard** in `/settings` or the menu button opens the usage totals, deal search, Gemini use and the bot's health. **Implemented.** |
+| UC-14 | See how the bot is doing | Admin | **📊 Dashboard** in `/settings` or the menu button opens the usage totals, the thank-you phrases waiting (to add or reject), deal search, Gemini use and the bot's health. **Implemented.** |
 
 ### Telegram constraint that shapes UC-7, UC-8 and UC-9
 
@@ -304,4 +310,6 @@ Candidates, not commitments:
   the messages: the item keeps its 🏷 price and its offers on the Deals screen.
 - *Admin dashboard* (2026-12-17): a Telegram Mini App, opened inside Telegram only (no
   sign-in page for a plain browser), with counts only, never what people wrote. Served by
-  the bot itself on a free address, to stay free and light on a 1 GB VM.
+  the bot itself on a free address, to stay free and light on a 1 GB VM. Suggested
+  thank-you phrases are the one exception: the admin decides on them there too, and sees
+  them in Telegram anyway.

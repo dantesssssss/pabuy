@@ -7,8 +7,8 @@ from sqlalchemy import ColumnElement, ScalarSelect, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from checklist_bot.application.read_models import StoreDeals, UsageTotals
-from checklist_bot.domain.entities import DealRun
-from checklist_bot.domain.enums import ListType, Store
+from checklist_bot.domain.entities import DealRun, ThankYouPhrase
+from checklist_bot.domain.enums import ListType, PhraseStatus, Store
 from checklist_bot.infrastructure.persistence.models import (
     ChecklistModel,
     DealRunModel,
@@ -18,7 +18,11 @@ from checklist_bot.infrastructure.persistence.models import (
     ListMemberModel,
     MutedDealItemModel,
     OfferModel,
+    ThankYouPhraseModel,
     UserModel,
+)
+from checklist_bot.infrastructure.persistence.repositories.thank_you_phrase_repository import (
+    to_phrase,
 )
 
 
@@ -93,6 +97,24 @@ class SqlAlchemyDashboardRepository:
     async def muted_item_count(self) -> int:
         count: int = (
             await self._session.scalar(select(func.count()).select_from(MutedDealItemModel)) or 0
+        )
+        return count
+
+    async def pending_phrases(self, limit: int) -> list[ThankYouPhrase]:
+        phrases = await self._session.scalars(
+            select(ThankYouPhraseModel)
+            .where(ThankYouPhraseModel.status == PhraseStatus.PENDING)
+            .order_by(ThankYouPhraseModel.created_at, ThankYouPhraseModel.id)
+            .limit(limit)
+        )
+        return [to_phrase(model) for model in phrases]
+
+    async def pending_phrase_count(self) -> int:
+        count: int = (
+            await self._session.scalar(
+                select(func.count()).where(ThankYouPhraseModel.status == PhraseStatus.PENDING)
+            )
+            or 0
         )
         return count
 

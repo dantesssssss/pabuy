@@ -128,7 +128,8 @@ In a private chat with the bot:
   `/settings` also lists the suggestions waiting.
 - The admin's `/settings` (and menu button) open **📊 Dashboard**, a Telegram Mini App with
   usage totals, deal search runs, Gemini use per key and the bot's health, on the phone or in
-  Telegram on a laptop. Counts only.
+  Telegram on a laptop. Counts only, besides the suggested thank-you phrases waiting, which
+  the admin can add or reject there too.
 
 Both people must have started the bot. Opening the invitation link takes care of that.
 
@@ -188,7 +189,7 @@ uv run alembic upgrade head      # apply migrations
 | Deal search: members mute deal messages about single items | Done |
 | Admin dashboard in Telegram: usage totals and the bot's health | Done |
 | Admin dashboard: deal search runs and Gemini use per key | Done |
-| Admin dashboard: deciding on suggested phrases | Planned |
+| Admin dashboard: deciding on suggested phrases | Done |
 
 ## Documentation
 

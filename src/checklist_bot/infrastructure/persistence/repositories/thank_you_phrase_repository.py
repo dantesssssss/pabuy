@@ -36,14 +36,18 @@ class SqlAlchemyThankYouPhraseRepository:
 
     async def get(self, phrase_id: UUID) -> ThankYouPhrase | None:
         model = await self._session.get(ThankYouPhraseModel, phrase_id)
-        return None if model is None else _phrase(model)
+        return None if model is None else to_phrase(model)
 
-    async def update(self, phrase: ThankYouPhrase) -> None:
-        await self._session.execute(
+    async def decide(self, phrase: ThankYouPhrase) -> bool:
+        result = await self._session.execute(
             update(ThankYouPhraseModel)
-            .where(ThankYouPhraseModel.id == phrase.id)
+            .where(
+                ThankYouPhraseModel.id == phrase.id,
+                ThankYouPhraseModel.status == PhraseStatus.PENDING,
+            )
             .values(status=phrase.status, decided_at=phrase.decided_at)
         )
+        return cast(CursorResult[Any], result).rowcount == 1
 
     async def approved_texts(self) -> list[str]:
         texts = await self._session.scalars(
@@ -70,10 +74,10 @@ class SqlAlchemyThankYouPhraseRepository:
             .order_by(ThankYouPhraseModel.created_at, ThankYouPhraseModel.id)
             .limit(1)
         )
-        return None if model is None else _phrase(model)
+        return None if model is None else to_phrase(model)
 
 
-def _phrase(model: ThankYouPhraseModel) -> ThankYouPhrase:
+def to_phrase(model: ThankYouPhraseModel) -> ThankYouPhrase:
     return ThankYouPhrase(
         id=model.id,
         text=model.text,

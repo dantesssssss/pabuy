@@ -9,7 +9,7 @@ send along.
 
 from datetime import datetime, timedelta
 
-from aiogram.utils.web_app import safe_parse_webapp_init_data
+from aiogram.utils.web_app import WebAppUser, safe_parse_webapp_init_data
 
 SCHEME = "tma "
 # Reopening the dashboard from the bot gives new init data.
@@ -18,11 +18,11 @@ INIT_DATA_MAX_AGE = timedelta(hours=1)
 CLOCK_SKEW = timedelta(minutes=5)
 
 
-def signed_in_telegram_id(
+def signed_in_user(
     authorization: str | None, *, bot_token: str, now: datetime
-) -> int | None:
-    """The Telegram ID of who opened the dashboard, or None: no init data, a signature that
-    is not the bot's, no user, or opened too long ago."""
+) -> WebAppUser | None:
+    """Who opened the dashboard, as Telegram signed it, or None: no init data, a signature
+    that is not the bot's, no user, or opened too long ago."""
     if authorization is None or not authorization.startswith(SCHEME):
         return None
     try:
@@ -33,4 +33,4 @@ def signed_in_telegram_id(
         return None
     if not now - INIT_DATA_MAX_AGE <= data.auth_date <= now + CLOCK_SKEW:
         return None
-    return data.user.id
+    return data.user

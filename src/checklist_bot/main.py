@@ -17,6 +17,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import aiohttp
+from aiogram import Bot
 from aiogram.exceptions import TelegramUnauthorizedError
 from pydantic import ValidationError
 from sqlalchemy.engine import make_url
@@ -160,7 +161,7 @@ async def run(settings: Settings) -> None:
                 gemini_usage=gemini_usage.counted,
             )
             dashboard_url = await serve_dashboard(
-                resources, dashboard, settings, session_factory, process
+                resources, dashboard, session_factory, process, bot
             )
         dispatcher = create_dispatcher(
             session_factory=session_factory,
@@ -186,15 +187,15 @@ async def run(settings: Settings) -> None:
 async def serve_dashboard(
     resources: AsyncExitStack,
     dashboard: DashboardSettings,
-    settings: Settings,
     session_factory: async_sessionmaker[AsyncSession],
     process: BotProcess,
+    bot: Bot,
 ) -> str | None:
     """Start the admin dashboard; its URL, or None if its port cannot be used. The bot
     matters more than its dashboard: it runs without one."""
     app = create_dashboard_app(
         session_factory=session_factory,
-        bot_token=settings.bot_token.get_secret_value(),
+        bot=bot,
         admin_telegram_id=dashboard.admin_telegram_id,
         process=process,
     )

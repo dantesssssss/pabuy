@@ -133,7 +133,10 @@ class ThankYouPhraseRepository(Protocol):
 
     async def get(self, phrase_id: UUID) -> ThankYouPhrase | None: ...
 
-    async def update(self, phrase: ThankYouPhrase) -> None:  # status, decided_at
+    async def decide(self, phrase: ThankYouPhrase) -> bool:
+        """Save the decision (status, decided_at) if the phrase is still pending. Returns
+        False if it was decided meanwhile: two decisions at once (a double tap, or Telegram
+        and the dashboard) save only the first."""
         ...
 
     async def approved_texts(self) -> list[str]:
@@ -274,3 +277,9 @@ class DashboardRepository(Protocol):
     async def muted_item_count(self) -> int:
         """Items whose new-deal messages members turned off."""
         ...
+
+    async def pending_phrases(self, limit: int) -> list[ThankYouPhrase]:
+        """Suggested thank-you phrases waiting for the admin, the oldest first."""
+        ...
+
+    async def pending_phrase_count(self) -> int: ...

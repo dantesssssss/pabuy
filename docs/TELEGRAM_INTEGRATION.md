@@ -512,9 +512,17 @@ phone, in Telegram Desktop and on web.telegram.org.
   signature with its own token (`aiogram.utils.web_app.safe_parse_webapp_init_data`), that
   it was opened at most an hour ago, and that the user is the admin: 401 otherwise ("Close
   the dashboard and open it again from the bot"), 403 for anyone else. No cookies.
-- **`GET /api/overview`** returns the usage totals, deal search (stores, the deals job's
-  runs, Gemini requests per key number) and the bot's health as JSON. Counts only: nothing
-  people wrote is sent, and never a Gemini key.
+- **`GET /api/overview`** returns the usage totals, the thank-you phrases waiting (text and
+  when suggested, not by whom), deal search (stores, the deals job's runs, Gemini requests
+  per key number) and the bot's health as JSON. Besides those phrases, nothing people wrote
+  is sent, and never a Gemini key.
+- **`POST /api/phrases/{id}`** with `{"approve": true}` or `false` adds or rejects a
+  suggestion through `ThanksService.decide`, as **✅ Add** and **❌ Reject** do in Telegram.
+  The admin becomes `current_user` as `UserMiddleware` would make them, from the signed
+  init data. After the commit the suggester is told with the same message (`notify`, best
+  effort). 400 for a body without a true or false `approve`, 404 for an unknown ID, 409 if
+  it was already decided (in Telegram, or by a second tap). No cookies, so another site
+  cannot make the admin's browser send it.
 - Every response has a Content-Security-Policy that allows scripts from the bot and
   `telegram.org` only, and `Cache-Control: no-store`. The page fills itself with
   `textContent`, never HTML.

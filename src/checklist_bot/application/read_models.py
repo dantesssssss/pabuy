@@ -242,3 +242,12 @@ class DealSearchView:
     muted_items: int
     quota_day: date
     keys: list[KeyUse]
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class PhraseQueue:
+    """Suggested thank-you phrases waiting for the admin: how many, and the oldest few.
+    Without who suggested them."""
+
+    waiting: int
+    oldest: list[ThankYouPhrase]

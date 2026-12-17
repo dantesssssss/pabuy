@@ -112,4 +112,13 @@ th:first-child, td:first-child { text-align: left; padding-left: 0; }
 .failure { color: var(--hint); font-size: 12px; }
 p.bad { margin: 0 0 8px; }
 
+.phrase-text { font-size: 16px; margin: 2px 0 6px; overflow-wrap: anywhere; }
+.phrase-buttons { display: flex; gap: 8px; flex-wrap: wrap; }
+.phrase-buttons button { padding: 6px 12px; }
+button.secondary {
+  background: transparent;
+  color: var(--warn);
+  border: 1px solid color-mix(in srgb, var(--warn) 45%, transparent);
+}
+
 footer { max-width: 960px; margin: 12px auto 0; color: var(--hint); font-size: 12px; }
