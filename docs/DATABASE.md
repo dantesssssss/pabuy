@@ -251,14 +251,19 @@ import's next batch (it saves every four pages) or the list's next change. Accep
 import runs twice a day and a miss only delays a deal.
 
 **New deals** (`DealRepository.new_deals`): the list's matches with offers that have not
-ended and were saved after their store's `notified_at` for the list. The daily job, from noon, tells
-the members of every list that watches stores and is matched (not due, as above), then
-sets `notified_at` of all its stores to the time it started telling, deals or not. A list
-still due, because Gemini failed or its quota ran out, keeps its times and is told on a
-later run, so offers are announced late rather than never. Choosing a store sets only that
-store's time, so news of the others not told yet stays news. Each item keeps its 8 cheapest
-matches running today and its 8 cheapest starting later, so next week's cheaper offer is
-kept, and announced, however many run now.
+ended and were saved after their store's `notified_at` for the list. The daily job, from
+noon, tells the members of every list that watches stores and has been matched what its last
+match found, then moves `notified_at` of all its stores up to the time of that match
+(`deals_matched_at`), deals or not, never back. It reads the match and its time under the
+list's lock, so a match saved meanwhile from the Deals screen is not told without being
+counted. A list due again, say an item added after the morning match and Gemini busy or out
+of quota at noon, is still told its morning news: offers saved after the match are not
+matched yet, so they stay news and are announced after the next match. The item added after
+the match counts as added after its members were told, so an offer from before the match is
+no news for it (chosen 2026-12-17: the morning news on time matters more). Choosing a store
+sets only that store's time, so news of the others not told yet stays news. Each item keeps
+its 8 cheapest matches running today and its 8 cheapest starting later, so next week's
+cheaper offer is kept, and announced, however many run now.
 
 ### Search words (`item_search_words`)
 
